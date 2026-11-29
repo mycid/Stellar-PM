@@ -1,0 +1,2 @@
+# Stellar PM uses only the Python standard library.
+# Optional, Windows only, for reading the Outlook desktop app:  pywin32

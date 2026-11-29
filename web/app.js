@@ -1,0 +1,921 @@
+"use strict";
+/* Stellar PM board. Plain JavaScript, no build step. */
+
+// ------------------------------------------------------------------ basics
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const S = {doc: null, features: {}, filemap: {}, mail: {}, user: "", today: "", view: "today", events: [], eventsError: null,
+           todayMode: "board", calMonth: null, contactSearch: "", contactTopic: "", fileSearch: "", fileTopic: "",
+           files: null, network: null, netKinds: {contact: true, person: true, topic: true, activity: true, milestone: true, folder: false},
+           actMode: "timeline", sort: {}};
+const COLS = [["today", "Today"], ["tomorrow", "Tomorrow"], ["later", "Later"]];
+const PRI = [["high", "H"], ["medium", "M"], ["low", "L"]];
+const MS_STATUS = ["not started", "in progress", "done", "at risk", "delayed"];
+const ACT_STATUS = ["planned", "ongoing", "done", "on hold", "cancelled"];
+const KIND_COLOR = {contact: "#4fd1ff", person: "#7f8fb3", activity: "#5cf2a5", milestone: "#ffb547", folder: "#ff7a59"};
+
+async function api(path, {method = "GET", body, raw} = {}) {
+  const opt = {method, headers: {"X-Stellar": "1"}};
+  if (body !== undefined) {
+    if (raw) { opt.body = body; } else { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && j.login) { location.href = "/login?next=" + encodeURIComponent(location.pathname); throw new Error("Signed out"); }
+  if (j.doc) absorb(j);
+  if (!r.ok) { const e = new Error(j.error || `Request failed (${r.status})`); e.data = j; throw e; }
+  return j;
+}
+function absorb(j) {
+  for (const k of ["doc", "features", "filemap", "mail", "user", "today"]) if (k in j) S[k] = j[k];
+}
+function toast(msg, err) {
+  const t = document.createElement("div");
+  t.className = "toast" + (err ? " err" : "");
+  t.textContent = msg;
+  document.body.append(t);
+  setTimeout(() => t.remove(), err ? 6000 : 2800);
+}
+async function act(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg); render(); return r; }
+  catch (e) { toast(e.message, true); if (e.data && e.data.conflict) render(); return null; }
+}
+async function busy(label, fn) {
+  const b = document.createElement("div");
+  b.className = "busy"; b.textContent = label;
+  document.body.append(b);
+  try { return await fn(); } finally { b.remove(); }
+}
+const settings = () => S.doc.settings;
+const mod = k => settings().modules[k];
+const topicColor = name => (settings().topics.find(t => t.name === name) || {}).color || "#a5b4fc";
+const tags = list => (list || []).map(t => `<span class="tag" style="color:${esc(topicColor(t))}">${esc(t)}</span>`).join("");
+const byId = (kind, id) => S.doc[kind].find(x => x.id === id);
+const fmtDate = d => d ? new Date(d + "T00:00:00").toLocaleDateString(undefined, {day: "numeric", month: "short"}) : "";
+const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const parseWhen = s => s ? new Date(s.replace(" ", "T")) : null;
+
+// ------------------------------------------------------------------ dialogs
+function dialog(html, {wide = false, cls = ""} = {}) {
+  const d = document.createElement("dialog");
+  d.className = (wide ? "wide " : "") + cls;
+  d.innerHTML = `<form method="dialog">${html}</form>`;
+  $("#dialogs").append(d);
+  d.addEventListener("close", () => d.remove());
+  d.showModal();
+  return d;
+}
+function multiPick(name, options, chosen) {
+  if (!options.length) return `<div class="muted small">Nothing to choose yet.</div>`;
+  const set = new Set(chosen || []);
+  return `<div class="multi">${options.map(([v, label, color]) =>
+    `<label${color ? ` style="color:${esc(color)}"` : ""}><input type="checkbox" name="${name}" value="${esc(v)}"${set.has(v) ? " checked" : ""}> ${esc(label)}</label>`).join("")}</div>`;
+}
+const picked = (form, name) => $$(`input[name="${name}"]:checked`, form).map(i => i.value);
+const opts = (list, cur, blank) => (blank !== undefined ? `<option value="">${esc(blank)}</option>` : "") +
+  list.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(l)}</option>`).join("");
+const topicOpts = () => settings().topics.map(t => [t.name, t.name, t.color]);
+const contactOpts = () => S.doc.contacts.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => [c.id, c.name]);
+
+// ------------------------------------------------------------------ shell
+const VIEWS = [
+  ["today", "To-do", "tasks"], ["contacts", "Contacts", "contacts"], ["network", "Network", "network"],
+  ["files", "Files", "files"], ["milestones", "Milestones", "milestones"], ["activities", "Activities", "activities"],
+  ["setup", "Setup", null],
+];
+function render() {
+  if (!S.doc) return;
+  const visible = VIEWS.filter(([, , m]) => !m || mod(m));
+  if (!visible.some(([v]) => v === S.view)) S.view = visible[0][0];
+  $("#projectName").textContent = settings().project_name;
+  document.title = `${settings().project_name} · Stellar PM`;
+  $("#tabs").innerHTML = visible.map(([v, label]) =>
+    `<button class="tab" role="tab" data-view="${v}" aria-selected="${v === S.view}">${label}</button>`).join("");
+  $("#who").textContent = S.features.local ? "Local mode" : (S.user ? `Signed in as ${S.user}` : "");
+  $("#logout").hidden = !!S.features.local;
+  const main = $("#main");
+  const fn = {today: viewToday, contacts: viewContacts, network: viewNetwork, files: viewFiles,
+              milestones: viewMilestones, activities: viewActivities, setup: viewSetup}[S.view];
+  main.innerHTML = "";
+  fn(main);
+}
+document.addEventListener("click", e => {
+  const tab = e.target.closest(".tab[data-view]");
+  if (tab) { S.view = tab.dataset.view; history.replaceState(null, "", "#" + S.view); render(); window.scrollTo(0, 0); }
+});
+$("#logout").addEventListener("click", async () => { await api("/api/logout", {method: "POST", body: {}}).catch(() => {}); location.href = "/login"; });
+
+// ------------------------------------------------------------------ TO-DO
+function viewToday(main) {
+  const tasks = S.doc.tasks;
+  let lastStart = ""; try { lastStart = localStorage.getItem("stellar_daystart") || ""; } catch (e) {}
+  const tomorrowCount = tasks.filter(t => t.column === "tomorrow").length;
+  const meetingsToday = upcomingToday();
+  main.innerHTML = `
+    <div class="viewhead"><div><h1>To-do</h1><p>Drag cards to plan the day. The order in a column is the order you work in.</p></div>
+      <div class="spacer"></div>
+      <div class="chips"><button class="chip" data-mode="board" aria-pressed="${S.todayMode === "board"}">Board</button>
+      <button class="chip" data-mode="calendar" aria-pressed="${S.todayMode === "calendar"}">Calendar</button></div>
+      <button class="btn" id="newTask">+ Task</button><button class="btn" id="newMeeting">+ Meeting</button></div>
+    ${lastStart !== S.today && tomorrowCount ? `<div class="banner"><span>New day. Move the ${tomorrowCount} card${tomorrowCount > 1 ? "s" : ""} in <b>Tomorrow</b> to <b>Today</b>?</span>
+      <button class="btn small primary" id="startDay">Move to Today</button><button class="btn small ghost" id="skipDay">Not now</button></div>` : ""}
+    ${S.eventsError ? `<div class="banner err">${esc(S.eventsError)}</div>` : ""}
+    ${meetingsToday.length ? `<div class="banner ok"><b>Today:</b> ${meetingsToday.map(e => `${esc(e.start.slice(11, 16))} ${esc(e.title)}`).join(" · ")}</div>` : ""}
+    <div id="todayBody"></div>`;
+  $$(".chip[data-mode]", main).forEach(b => b.onclick = () => { S.todayMode = b.dataset.mode; render(); });
+  $("#newTask").onclick = () => taskDialog({column: "today"});
+  $("#newMeeting").onclick = () => taskDialog({column: "today", kind: "meeting", date: S.today});
+  const sd = $("#startDay");
+  if (sd) sd.onclick = () => act(async () => {
+    const moved = tasks.filter(t => t.column === "tomorrow").sort((a, b) => a.order - b.order);
+    const base = Math.max(0, ...tasks.filter(t => t.column === "today").map(t => t.order));
+    await api("/api/items/tasks/bulk", {method: "POST", body: {items: moved.map((t, i) => ({...t, column: "today", order: base + i + 1})), what: "Started a new day"}});
+    try { localStorage.setItem("stellar_daystart", S.today); } catch (e) {}
+  }, "Tomorrow's cards are now in Today");
+  const sk = $("#skipDay");
+  if (sk) sk.onclick = () => { try { localStorage.setItem("stellar_daystart", S.today); } catch (e) {} render(); };
+  if (S.todayMode === "calendar") return viewCalendar($("#todayBody"));
+  const body = $("#todayBody");
+  body.innerHTML = `<div class="kanban">${COLS.map(([c, label]) => {
+    const list = tasks.filter(t => t.column === c).sort((a, b) => a.order - b.order);
+    return `<section class="col" data-col="${c}"><h3>${label} <span class="n">${list.length}</span></h3>
+      <div class="cards">${list.map(card).join("")}</div>
+      <div class="quickadd"><input placeholder="+ Add a task and press Enter" data-quick="${c}" aria-label="Add a task to ${label}"></div></section>`;
+  }).join("")}</div>
+  <details class="done-list"><summary>Done (${tasks.filter(t => t.column === "done").length})</summary>
+    <div class="cards" style="margin-top:8px">${tasks.filter(t => t.column === "done").sort((a, b) => (b.done_at || "").localeCompare(a.done_at || "")).slice(0, 60).map(card).join("")}</div></details>`;
+  $$("input[data-quick]", body).forEach(inp => inp.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || !inp.value.trim()) return;
+    const col = inp.dataset.quick;
+    const top = Math.min(1, ...tasks.filter(t => t.column === col).map(t => t.order));
+    const title = inp.value.trim();
+    act(() => api("/api/items/tasks", {method: "POST", body: {item: {title, column: col, priority: "medium", order: col === "today" ? Math.max(0, ...tasks.filter(t => t.column === col).map(t => t.order)) + 1 : top - 1}}}))
+      .then(() => { const again = $(`input[data-quick="${col}"]`); if (again) again.focus(); });
+  }));
+  wireCards(body);
+}
+function card(t) {
+  const sub = [t.kind === "meeting" ? "Meeting" : "", t.date ? fmtDate(t.date) : "", t.time || "",
+               ...(t.topics || []).slice(0, 2)].filter(Boolean).join(" · ");
+  return `<div class="card p-${t.priority}${t.kind === "meeting" ? " meeting" : ""}" data-id="${t.id}">
+    <span class="grip" title="Drag to move">⋮⋮</span>
+    <button class="done" title="${t.column === "done" ? "Back to Today" : "Mark done"}" aria-label="Done"></button>
+    <div class="t"><b>${esc(t.title)}</b>${sub ? `<span>${esc(sub)}</span>` : ""}</div>
+    <div class="pr">${PRI.map(([p, l]) => `<button class="${p}${t.priority === p ? " on" : ""}" data-pri="${p}" title="${p} priority">${l}</button>`).join("")}</div>
+  </div>`;
+}
+function saveTask(t, patch, msg) {
+  return act(() => api("/api/items/tasks", {method: "POST", body: {item: {...t, ...patch}}}), msg);
+}
+function wireCards(root) {
+  $$(".card", root).forEach(el => {
+    const t = byId("tasks", el.dataset.id);
+    $$("[data-pri]", el).forEach(b => b.onclick = e => { e.stopPropagation(); if (t.priority !== b.dataset.pri) saveTask(t, {priority: b.dataset.pri}); });
+    $(".done", el).onclick = e => { e.stopPropagation(); saveTask(t, t.column === "done" ? {column: "today", done_at: ""} : {column: "done"}, t.column === "done" ? null : "Done ✓"); };
+    $(".t", el).onclick = () => taskDialog(t);
+    if (t.column !== "done") $(".grip", el).addEventListener("pointerdown", e => startDrag(e, el, t));
+  });
+}
+function startDrag(e, el, t) {
+  e.preventDefault();
+  const rect = el.getBoundingClientRect();
+  const ghost = el.cloneNode(true);
+  ghost.classList.add("dragging");
+  ghost.style.width = rect.width + "px";
+  document.body.append(ghost);
+  const ph = document.createElement("div");
+  ph.className = "placeholder";
+  el.after(ph);
+  el.classList.add("ghost");
+  el.style.display = "none";
+  const dx = e.clientX - rect.left, dy = e.clientY - rect.top;
+  const move = ev => {
+    ghost.style.left = (ev.clientX - dx) + "px"; ghost.style.top = (ev.clientY - dy) + "px";
+    const col = document.elementsFromPoint(ev.clientX, ev.clientY).map(n => n.closest && n.closest(".col")).find(Boolean);
+    $$(".col").forEach(c => c.classList.toggle("drop", c === col));
+    if (!col) return;
+    const cards = $$(".card:not(.ghost)", $(".cards", col));
+    const before = cards.find(c => { const r = c.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+    if (before) before.before(ph); else $(".cards", col).append(ph);
+    if (ev.clientY < 60) window.scrollBy(0, -12); else if (ev.clientY > innerHeight - 60) window.scrollBy(0, 12);
+  };
+  const up = () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
+    ghost.remove();
+    $$(".col").forEach(c => c.classList.remove("drop"));
+    const col = ph.closest(".col");
+    if (!col) { ph.remove(); el.style.display = ""; el.classList.remove("ghost"); return; }
+    const prev = ph.previousElementSibling && ph.previousElementSibling.classList.contains("card") ? byId("tasks", ph.previousElementSibling.dataset.id) : null;
+    let nextEl = ph.nextElementSibling;
+    while (nextEl && nextEl.classList.contains("ghost")) nextEl = nextEl.nextElementSibling;
+    const next = nextEl && nextEl.classList.contains("card") ? byId("tasks", nextEl.dataset.id) : null;
+    const order = prev && next ? (prev.order + next.order) / 2 : prev ? prev.order + 1 : next ? next.order - 1 : 1;
+    ph.remove(); el.style.display = ""; el.classList.remove("ghost");
+    const column = col.dataset.col;
+    if (column === t.column && order === t.order) return;
+    // keep the move visible at once, then save
+    Object.assign(t, {column, order});
+    render();
+    saveTask(t, {column, order});
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", up);
+  move(e);
+}
+function taskDialog(t) {
+  const isNew = !t.id;
+  const d = dialog(`
+    <h2>${isNew ? (t.kind === "meeting" ? "New meeting" : "New task") : "Edit"}</h2>
+    <label class="f">Title</label><input name="title" value="${esc(t.title || "")}" required>
+    <div class="grid3">
+      <div><label class="f">Kind</label><select name="kind">${opts([["task", "Task"], ["meeting", "Meeting"]], t.kind || "task")}</select></div>
+      <div><label class="f">Column</label><select name="column">${opts([...COLS, ["done", "Done"]], t.column || "later")}</select></div>
+      <div><label class="f">Priority</label><select name="priority">${opts(PRI.map(([p]) => [p, p[0].toUpperCase() + p.slice(1)]), t.priority || "medium")}</select></div>
+    </div>
+    <div class="grid3">
+      <div><label class="f">Date</label><input type="date" name="date" value="${esc(t.date || "")}"></div>
+      <div><label class="f">Time <small>(reminder)</small></label><input type="time" name="time" value="${esc(t.time || "")}"></div>
+      <div><label class="f">Until</label><input type="time" name="end_time" value="${esc(t.end_time || "")}"></div>
+    </div>
+    ${settings().topics.length ? `<label class="f">Topics</label>${multiPick("topics", topicOpts(), t.topics)}` : ""}
+    ${mod("contacts") && S.doc.contacts.length ? `<label class="f">People</label>${multiPick("contacts", contactOpts(), t.contacts)}` : ""}
+    <div class="grid2">
+      ${mod("activities") ? `<div><label class="f">Activity</label><select name="activity">${opts(S.doc.activities.map(a => [a.id, a.title]), t.activity, "—")}</select></div>` : ""}
+      ${mod("milestones") ? `<div><label class="f">Milestone</label><select name="milestone">${opts(S.doc.milestones.map(m => [m.id, m.title]), t.milestone, "—")}</select></div>` : ""}
+    </div>
+    <label class="f">Notes</label><textarea name="notes">${esc(t.notes || "")}</textarea>
+    <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button>`}
+      <button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div>`);
+  const f = $("form", d);
+  f.addEventListener("submit", e => {
+    const v = e.submitter && e.submitter.value;
+    if (v === "delete") { if (confirm("Delete this card?")) act(() => api("/api/items/tasks/delete", {method: "POST", body: {id: t.id}}), "Deleted"); else e.preventDefault(); return; }
+    if (v !== "save") return;
+    const fd = new FormData(f);
+    const item = {...t, title: fd.get("title"), kind: fd.get("kind"), column: fd.get("column"), priority: fd.get("priority"),
+                  date: fd.get("date"), time: fd.get("time"), end_time: fd.get("end_time"), notes: fd.get("notes"),
+                  topics: picked(f, "topics"), contacts: picked(f, "contacts"),
+                  activity: fd.get("activity") || "", milestone: fd.get("milestone") || ""};
+    if (isNew) {
+      const col = S.doc.tasks.filter(x => x.column === item.column);
+      item.order = col.length ? Math.max(...col.map(x => x.order)) + 1 : 1;
+    }
+    if (item.column !== "done") item.done_at = "";
+    act(() => api("/api/items/tasks", {method: "POST", body: {item}}), "Saved");
+  });
+}
+
+// ------------------------------------------------------------------ calendar
+function viewCalendar(root) {
+  const now = new Date(S.today + "T00:00:00");
+  const m = S.calMonth || new Date(now.getFullYear(), now.getMonth(), 1);
+  S.calMonth = m;
+  const start = new Date(m); start.setDate(1 - ((m.getDay() + 6) % 7));
+  const items = {};
+  const add = (day, html) => (items[day] = items[day] || []).push(html);
+  S.doc.tasks.filter(t => t.date && t.column !== "done").forEach(t =>
+    add(t.date, `<button class="ev ${t.kind === "meeting" ? "meeting" : "task " + t.priority}" data-task="${t.id}">${esc((t.time ? t.time + " " : "") + t.title)}</button>`));
+  S.events.filter(e => !String(e.uid).startsWith("task:")).forEach(e =>
+    add(e.start.slice(0, 10), `<div class="ev meeting" title="${esc(e.location || "")}">${esc((e.all_day ? "" : e.start.slice(11, 16) + " ") + e.title)}</div>`));
+  if (mod("milestones")) S.doc.milestones.filter(x => x.due).forEach(x => add(x.due, `<div class="ev" style="background:rgba(255,181,71,.2)">◆ ${esc(x.title)}</div>`));
+  let cells = "";
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    const k = isoDay(d);
+    cells += `<div class="day${d.getMonth() !== m.getMonth() ? " other" : ""}${k === S.today ? " today" : ""}"><div class="d">${d.getDate()}</div>${(items[k] || []).join("")}</div>`;
+  }
+  root.innerHTML = `<div class="row" style="margin-bottom:10px"><button class="btn small" id="calPrev">‹</button>
+    <b style="font:600 18px var(--head);letter-spacing:.08em;min-width:180px;text-align:center">${m.toLocaleDateString(undefined, {month: "long", year: "numeric"})}</b>
+    <button class="btn small" id="calNext">›</button><button class="btn small ghost" id="calToday">This month</button>
+    <span class="muted small">Calendar items come from scheduled cards${settings().calendar.ics_url || S.mail.count ? ", your calendar link and mail invitations" : ""}.</span></div>
+    <div class="cal">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(d => `<div class="dow">${d}</div>`).join("")}${cells}</div>`;
+  $("#calPrev").onclick = () => { S.calMonth = new Date(m.getFullYear(), m.getMonth() - 1, 1); render(); };
+  $("#calNext").onclick = () => { S.calMonth = new Date(m.getFullYear(), m.getMonth() + 1, 1); render(); };
+  $("#calToday").onclick = () => { S.calMonth = null; render(); };
+  $$("[data-task]", root).forEach(b => b.onclick = () => taskDialog(byId("tasks", b.dataset.task)));
+}
+
+// ------------------------------------------------------------------ reminders
+function upcomingToday() {
+  return S.events.filter(e => !e.all_day && e.start.slice(0, 10) === S.today && parseWhen(e.start) > new Date()).slice(0, 6);
+}
+async function loadEvents() {
+  try { const r = await api("/api/events"); S.events = r.events || []; S.eventsError = r.error; S.reminderMinutes = r.reminder_minutes; }
+  catch (e) { /* offline: keep the last list */ }
+}
+function remindKey(e) { return "stellar_rem_" + e.uid + "_" + e.start; }
+function checkReminders() {
+  const mins = S.reminderMinutes ?? 5;
+  if (!mins || $("dialog.reminder")) return;
+  const now = Date.now();
+  for (const e of S.events) {
+    if (e.all_day) continue;
+    const at = parseWhen(e.start);
+    if (!at || isNaN(at)) continue;
+    const left = at.getTime() - now;
+    if (left <= mins * 60000 && left > -60000) {
+      let seen = false; try { seen = !!localStorage.getItem(remindKey(e)); } catch (x) {}
+      if (seen) continue;
+      showReminder(e, Math.max(0, Math.round(left / 60000)));
+      return;
+    }
+  }
+}
+function showReminder(e, minutes) {
+  try { localStorage.setItem(remindKey(e), "1"); } catch (x) {}
+  beep();
+  if ("Notification" in window && Notification.permission === "granted") {
+    try { new Notification(`${e.title}`, {body: minutes ? `Starts in ${minutes} min` : "Starting now", icon: "/stellar-192.png", tag: e.uid}); } catch (x) {}
+  }
+  const d = dialog(`<h2>Meeting ${minutes ? `in ${minutes} min` : "now"}</h2>
+    <p style="font-size:20px;margin:10px 0 4px"><b>${esc(e.title)}</b></p>
+    <p class="muted">${esc(e.start.slice(11, 16))}${e.end ? "–" + esc(e.end.slice(11, 16)) : ""}${e.location ? " · " + esc(e.location) : ""}${e.status === "tentative" ? " · not yet accepted" : ""}</p>
+    <div class="actions"><button class="btn" value="snooze">Remind me in 2 min</button><button class="btn primary" value="ok">OK</button></div>`, {cls: "reminder"});
+  $("form", d).addEventListener("submit", ev => {
+    if (ev.submitter && ev.submitter.value === "snooze") {
+      try { localStorage.removeItem(remindKey(e)); } catch (x) {}
+      S.snoozeUntil = Date.now() + 120000;
+    }
+  });
+}
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [0, .25, .5].forEach(t => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 880; g.gain.value = .08;
+      o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + .15); });
+  } catch (x) {}
+}
+
+// ------------------------------------------------------------------ CONTACTS
+function viewContacts(main) {
+  const fields = settings().contact_fields;
+  const shown = fields.slice(0, 5);
+  const q = S.contactSearch.toLowerCase();
+  const sort = S.sort.contacts || "name";
+  let list = S.doc.contacts.filter(c => (!S.contactTopic || c.topics.includes(S.contactTopic)) &&
+    (!q || [c.name, c.notes, ...Object.values(c.fields), ...c.topics].join(" ").toLowerCase().includes(q)));
+  list.sort((a, b) => (sort === "name" ? a.name : (a.fields[sort] || "~")).localeCompare(sort === "name" ? b.name : (b.fields[sort] || "~")));
+  const empties = S.doc.contacts.filter(c => fields.some(f => !c.fields[f.key])).length;
+  main.innerHTML = `
+    <div class="viewhead"><div><h1>Contacts</h1><p>${S.doc.contacts.length} people · ${empties} with empty fields. Choose the fields under Setup.</p></div>
+      <div class="spacer"></div>
+      <button class="btn primary" id="addC">+ Contact</button>
+      <label class="btn" style="cursor:pointer">Import CSV<input type="file" accept=".csv,text/csv" id="csv" hidden></label>
+      ${mod("email") ? `<button class="btn" id="fromMail">From mail</button>` : ""}
+      <button class="btn" id="claude">Fill in with Claude</button></div>
+    <div class="row" style="margin-bottom:10px"><input type="search" id="cq" placeholder="Search contacts" value="${esc(S.contactSearch)}" style="max-width:320px">
+      <div class="chips"><button class="chip" data-topic="" aria-pressed="${!S.contactTopic}">All</button>${settings().topics.map(t =>
+        `<button class="chip" data-topic="${esc(t.name)}" aria-pressed="${S.contactTopic === t.name}"><i style="background:${esc(t.color)}"></i>${esc(t.name)}</button>`).join("")}</div></div>
+    ${list.length ? `<div class="tablewrap"><table class="t"><thead><tr><th data-sort="name">Name</th>${shown.map(f => `<th data-sort="${esc(f.key)}">${esc(f.label)}</th>`).join("")}<th>Topics</th></tr></thead>
+    <tbody>${list.map(c => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b></td>${shown.map(f => `<td>${esc(c.fields[f.key] || "")}</td>`).join("")}<td>${tags(c.topics)}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="panel empty">${S.doc.contacts.length ? "No contacts match." : "No contacts yet. Add them one by one, import a CSV (a column called Name plus any of your field names), or pick people from your mail."}</div>`}`;
+  const cq = $("#cq");
+  cq.oninput = () => { S.contactSearch = cq.value; const pos = cq.selectionStart; render(); const n = $("#cq"); n.focus(); n.setSelectionRange(pos, pos); };
+  $$(".chip[data-topic]", main).forEach(b => b.onclick = () => { S.contactTopic = b.dataset.topic; render(); });
+  $$("th[data-sort]", main).forEach(th => th.onclick = () => { S.sort.contacts = th.dataset.sort; render(); });
+  $$("tr[data-id]", main).forEach(tr => tr.onclick = () => contactDialog(byId("contacts", tr.dataset.id)));
+  $("#addC").onclick = () => contactDialog({});
+  $("#csv").onchange = async e => {
+    const file = e.target.files[0]; if (!file) return;
+    const text = await file.text();
+    act(() => api("/api/contacts/import-csv", {method: "POST", body: text, raw: true}), r => `Added ${r.added}${r.skipped ? `, skipped ${r.skipped} already in the list` : ""}`);
+  };
+  if ($("#fromMail")) $("#fromMail").onclick = fromMailDialog;
+  $("#claude").onclick = claudeDialog;
+}
+function fieldInput(f, v) {
+  const val = esc(v || "");
+  if (f.type === "select") return `<select name="f_${esc(f.key)}">${opts((f.options || []).map(o => [o, o]), v, "—")}${v && !(f.options || []).includes(v) ? `<option selected>${val}</option>` : ""}</select>`;
+  if (f.type === "longtext") return `<textarea name="f_${esc(f.key)}">${val}</textarea>`;
+  const type = {email: "email", url: "url", date: "date", number: "number", phone: "tel"}[f.type] || "text";
+  return `<input type="${type}" name="f_${esc(f.key)}" value="${val}">`;
+}
+function contactDialog(c) {
+  const isNew = !c.id;
+  const linked = isNew ? [] : [...S.doc.activities.filter(a => a.contacts.includes(c.id)).map(a => "Activity: " + a.title),
+    ...S.doc.tasks.filter(t => t.contacts.includes(c.id) && t.column !== "done").map(t => "Task: " + t.title)];
+  const d = dialog(`<h2>${isNew ? "New contact" : esc(c.name)}</h2>
+    <label class="f">Name</label><input name="name" value="${esc(c.name || "")}" required>
+    <div class="grid2">${settings().contact_fields.map(f => `<div><label class="f">${esc(f.label)}</label>${fieldInput(f, (c.fields || {})[f.key])}</div>`).join("")}</div>
+    ${settings().topics.length ? `<label class="f">Topics</label>${multiPick("topics", topicOpts(), c.topics)}` : ""}
+    <label class="f">Notes</label><textarea name="notes">${esc(c.notes || "")}</textarea>
+    ${linked.length ? `<label class="f">Linked</label><div class="small muted">${linked.map(esc).join("<br>")}</div>` : ""}
+    <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button>`}
+      <button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div>`);
+  const f = $("form", d);
+  f.addEventListener("submit", e => {
+    const v = e.submitter && e.submitter.value;
+    if (v === "delete") { if (confirm(`Delete ${c.name}?`)) act(() => api("/api/items/contacts/delete", {method: "POST", body: {id: c.id}}), "Deleted"); else e.preventDefault(); return; }
+    if (v !== "save") return;
+    const fd = new FormData(f);
+    const fields = {};
+    settings().contact_fields.forEach(x => { const val = fd.get("f_" + x.key); if (val) fields[x.key] = val; });
+    act(() => api("/api/items/contacts", {method: "POST", body: {item: {...c, name: fd.get("name"), fields, notes: fd.get("notes"), topics: picked(f, "topics")}}}), "Saved");
+  });
+}
+async function fromMailDialog() {
+  if (!S.mail.count) { toast("No mail read yet. Set up email under Setup, then press Read mail.", true); return; }
+  const r = await api("/api/mail/people").catch(e => { toast(e.message, true); return null; });
+  if (!r) return;
+  const people = r.people.filter(p => !p.known);
+  const d = dialog(`<h2>People in your mail</h2><p class="muted small">Most frequent first. Tick the ones to add to the contact list.</p>
+    <div class="tablewrap" style="max-height:55vh"><table class="t"><thead><tr><th></th><th>Name</th><th>Email</th><th>Messages</th><th>Topics</th></tr></thead><tbody>
+    ${people.map(p => `<tr><td><input type="checkbox" name="pick" value="${esc(p.email)}"></td><td>${esc(p.name)}</td><td class="mono">${esc(p.email)}</td><td>${p.count}</td><td>${tags(p.topics.slice(0, 3))}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="empty">Everyone in your mail is already a contact.</td></tr>`}</tbody></table></div>
+    <div class="actions"><button class="btn ghost" value="cancel">Cancel</button><button class="btn primary" value="add">Add selected</button></div>`, {wide: true});
+  $("form", d).addEventListener("submit", e => {
+    if (!e.submitter || e.submitter.value !== "add") return;
+    const emails = picked($("form", d), "pick");
+    if (emails.length) act(() => api("/api/contacts/from-mail", {method: "POST", body: {emails}}), x => `Added ${x.added} contacts`);
+  });
+}
+function claudeDialog() {
+  const fields = settings().contact_fields;
+  const contacts = S.doc.contacts.slice().sort((a, b) => a.name.localeCompare(b.name));
+  if (!contacts.length) { toast("Add some contacts first.", true); return; }
+  const gaps = c => fields.filter(f => !c.fields[f.key]).length;
+  const d = dialog(`<h2>Fill in contacts with Claude</h2>
+    <p class="muted small">Claude suggests values for empty fields from names, email domains and mail subjects. You review every suggestion before anything is saved.
+    ${S.features.claude_api ? "" : "Copy the prompt into Claude, then paste the answer back here."}</p>
+    <label class="f">Contacts <small>(up to 60 at a time)</small></label>
+    ${multiPick("ids", contacts.map(c => [c.id, `${c.name}${gaps(c) ? ` (${gaps(c)} empty)` : ""}`]), contacts.filter(gaps).slice(0, 60).map(c => c.id))}
+    <div class="row" style="margin-top:12px"><button class="btn" value="copy" type="button" id="cpy">Copy prompt</button>
+      ${S.features.claude_api ? `<button class="btn primary" type="button" id="ask">Ask Claude now</button>` : ""}</div>
+    <label class="f">Claude's answer</label><textarea id="reply" placeholder="Paste the JSON answer here" style="min-height:110px"></textarea>
+    <div id="sugg"></div>
+    <div class="actions"><button class="btn ghost" value="cancel">Close</button><button class="btn" type="button" id="read">Read answer</button>
+      <button class="btn primary" value="apply" id="apply" disabled>Save ticked suggestions</button></div>`, {wide: true});
+  const f = $("form", d);
+  let suggestions = [];
+  const ids = () => picked(f, "ids");
+  const showSugg = list => {
+    suggestions = list.filter(s => byId("contacts", s.id));
+    $("#sugg", d).innerHTML = suggestions.length ? `<label class="f">Suggestions</label><div class="tablewrap" style="max-height:40vh"><table class="t"><thead><tr><th></th><th>Contact</th><th>Suggested</th><th>Why</th></tr></thead><tbody>
+      ${suggestions.map((s, i) => { const c = byId("contacts", s.id);
+        const changes = Object.entries(s.fields).filter(([k]) => fields.some(f => f.key === k)).map(([k, v]) => `${esc((fields.find(f => f.key === k) || {}).label)}: <b>${esc(v)}</b>${c.fields[k] && c.fields[k] !== v ? ` <span class="muted">(now ${esc(c.fields[k])})</span>` : ""}`);
+        return `<tr><td><input type="checkbox" name="s" value="${i}" checked></td><td>${esc(c.name)}</td><td>${changes.join("<br>") || "—"}${s.topics.length ? "<br>" + tags(s.topics) : ""}</td><td class="small muted">${esc(s.note)}</td></tr>`; }).join("")}
+      </tbody></table></div><label class="small muted" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="overwrite"> Also replace values that are already filled in</label>` : `<p class="muted">No usable suggestions in that answer.</p>`;
+    $("#apply", d).disabled = !suggestions.length;
+  };
+  $("#cpy", d).onclick = async () => {
+    try { const r = await api("/api/claude/prompt", {method: "POST", body: {ids: ids()}});
+      await navigator.clipboard.writeText(r.prompt).then(() => toast("Prompt copied. Paste it into Claude."), () => { $("#reply", d).value = r.prompt; toast("Copy the prompt from the box below."); });
+    } catch (e) { toast(e.message, true); }
+  };
+  if ($("#ask", d)) $("#ask", d).onclick = async () => {
+    try { const r = await busy("Asking Claude…", () => api("/api/claude/ask", {method: "POST", body: {ids: ids()}})); showSugg(r.suggestions); }
+    catch (e) { toast(e.message, true); }
+  };
+  $("#read", d).onclick = async () => {
+    try { const r = await api("/api/claude/parse", {method: "POST", body: {reply: $("#reply", d).value}}); showSugg(r.suggestions); }
+    catch (e) { toast(e.message, true); }
+  };
+  f.addEventListener("submit", e => {
+    if (!e.submitter || e.submitter.value !== "apply") return;
+    const over = $("#overwrite", d) && $("#overwrite", d).checked;
+    const items = picked(f, "s").map(i => suggestions[+i]).map(s => {
+      const c = byId("contacts", s.id);
+      const flds = {...c.fields};
+      for (const [k, v] of Object.entries(s.fields)) if (over || !flds[k]) flds[k] = v;
+      const known = settings().topics.map(t => t.name);
+      return {...c, fields: flds, topics: [...new Set([...c.topics, ...s.topics.filter(t => known.includes(t))])]};
+    });
+    if (items.length) act(() => api("/api/items/contacts/bulk", {method: "POST", body: {items, what: `Claude suggestions for ${items.length} contacts`}}), `Updated ${items.length} contacts`);
+  });
+}
+
+// ------------------------------------------------------------------ NETWORK
+async function viewNetwork(main) {
+  main.innerHTML = `<div class="viewhead"><div><h1>Network</h1><p>People, topics, activities and folders, linked by who works on what and who writes to whom.</p></div>
+    <div class="spacer"></div><button class="btn" id="netRe">Rebuild</button></div><div class="empty">Building the network…</div>`;
+  try { S.network = await api("/api/network"); } catch (e) { main.lastChild.textContent = e.message; return; }
+  const N = S.network;
+  const sum = N.summary;
+  main.innerHTML = `<div class="viewhead"><div><h1>Network</h1><p>People, topics, activities and folders, linked by who works on what and who writes to whom. Drag to move, scroll to zoom, click a node for details.</p></div>
+    <div class="spacer"></div><button class="btn" id="netRe">Rebuild</button></div>
+    <div class="kpis">${[["contact", "contacts"], ["person", "others in mail"], ["topic", "topics"], ["activity", "activities"]].map(([k, l]) =>
+      `<div class="kpi"><b>${sum.counts[k] || 0}</b><span>${l}</span></div>`).join("")}<div class="kpi"><b>${sum.edges}</b><span>links</span></div><div class="kpi"><b>${sum.groups}</b><span>clusters</span></div></div>
+    <div class="chips" style="margin-bottom:8px">${Object.keys(S.netKinds).map(k => `<button class="chip" data-kind="${k}" aria-pressed="${S.netKinds[k]}"><i style="background:${k === "topic" ? "#e879f9" : KIND_COLOR[k]}"></i>${{contact: "Contacts", person: "Others in mail", topic: "Topics", activity: "Activities", milestone: "Milestones", folder: "Folders"}[k]}</button>`).join("")}</div>
+    <div class="netwrap"><canvas id="net"></canvas>
+      <div class="stack"><div class="panel" id="netInfo"><h2>Details</h2><p class="hint">Click a node.</p></div>
+        <div class="panel"><h2>Key connectors</h2><p class="hint">People who link otherwise separate parts of the project.</p>
+          ${sum.connectors.map(c => `<div class="row small" style="justify-content:space-between"><a href="#" data-node="${esc(c.id)}">${esc(c.label)}</a><span class="muted">${c.degree} links</span></div>`).join("") || `<p class="muted small">Not enough links yet.</p>`}</div>
+        ${sum.isolated_contacts.length ? `<div class="panel"><h2>Not connected</h2><p class="hint">Contacts with no activity, topic or mail link.</p><div class="small">${sum.isolated_contacts.map(esc).join(", ")}</div></div>` : ""}
+        <div class="panel"><h2>Topics</h2>${sum.topics.map(t => `<div class="row small" style="justify-content:space-between"><span style="color:${esc(topicColor(t.label))}">${esc(t.label)}</span><span class="muted">${t.degree} links</span></div>`).join("") || `<p class="muted small">No topics yet.</p>`}</div>
+      </div></div>`;
+  $("#netRe").onclick = () => render();
+  $$(".chip[data-kind]", main).forEach(b => b.onclick = () => { S.netKinds[b.dataset.kind] = !S.netKinds[b.dataset.kind]; drawNet(); $$(".chip[data-kind]").forEach(x => x.setAttribute("aria-pressed", S.netKinds[x.dataset.kind])); });
+  $$("[data-node]", main).forEach(a => a.onclick = e => { e.preventDefault(); selectNode(a.dataset.node); });
+  drawNet();
+}
+let NET = null;
+function drawNet() {
+  const canvas = $("#net");
+  if (!canvas) return;
+  if (NET && NET.raf) cancelAnimationFrame(NET.raf);
+  const all = S.network.nodes.filter(n => S.netKinds[n.kind]);
+  const ids = new Set(all.map(n => n.id));
+  const edges = S.network.edges.filter(e => ids.has(e.a) && ids.has(e.b));
+  const W = canvas.clientWidth, H = canvas.clientHeight, dpr = devicePixelRatio || 1;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext("2d");
+  const prev = NET ? Object.fromEntries(NET.nodes.map(n => [n.id, n])) : {};
+  const nodes = all.map((n, i) => {
+    const p = prev[n.id];
+    const a = i * 2.399963;
+    return {...n, x: p ? p.x : Math.cos(a) * 30 * Math.sqrt(i + 1), y: p ? p.y : Math.sin(a) * 30 * Math.sqrt(i + 1), vx: 0, vy: 0,
+            r: 5 + Math.min(16, Math.sqrt(n.degree || 0) * 2.2) + (n.kind === "topic" ? 3 : 0)};
+  });
+  const idx = Object.fromEntries(nodes.map((n, i) => [n.id, i]));
+  const E = edges.map(e => ({s: idx[e.a], t: idx[e.b], w: e.w}));
+  NET = {nodes, E, view: NET && NET.view || {x: W / 2, y: H / 2, k: 1}, sel: NET && NET.sel, alpha: 1, raf: 0, ctx, W, H, dpr, drag: null};
+  const color = n => n.kind === "topic" ? (n.color || "#e879f9") : KIND_COLOR[n.kind];
+  const step = () => {
+    const a = NET.alpha;
+    for (let i = 0; i < nodes.length; i++) {
+      const p = nodes[i];
+      for (let j = i + 1; j < nodes.length; j++) {
+        const q = nodes[j]; let dx = p.x - q.x, dy = p.y - q.y; let d2 = dx * dx + dy * dy || .01;
+        if (d2 > 160000) continue;
+        const f = 900 / d2 * a; dx *= f; dy *= f; p.vx += dx; p.vy += dy; q.vx -= dx; q.vy -= dy;
+      }
+      p.vx -= p.x * .004 * a; p.vy -= p.y * .004 * a;
+    }
+    for (const e of E) {
+      const p = nodes[e.s], q = nodes[e.t]; const dx = q.x - p.x, dy = q.y - p.y; const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const f = (d - 70) * .02 * Math.min(2, .5 + e.w / 4) * a; p.vx += dx / d * f; p.vy += dy / d * f; q.vx -= dx / d * f; q.vy -= dy / d * f;
+    }
+    for (const p of nodes) { if (NET.drag && NET.drag.n === p) continue; p.vx *= .6; p.vy *= .6; p.x += Math.max(-20, Math.min(20, p.vx)); p.y += Math.max(-20, Math.min(20, p.vy)); }
+    NET.alpha = Math.max(0.02, a * .985);
+  };
+  const draw = () => {
+    const {view: v} = NET;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    ctx.translate(v.x, v.y); ctx.scale(v.k, v.k);
+    const sel = NET.sel, nb = new Set();
+    if (sel) E.forEach(e => { if (nodes[e.s].id === sel) nb.add(nodes[e.t].id); if (nodes[e.t].id === sel) nb.add(nodes[e.s].id); });
+    for (const e of E) {
+      const p = nodes[e.s], q = nodes[e.t]; const hot = sel && (p.id === sel || q.id === sel);
+      ctx.strokeStyle = hot ? "rgba(79,209,255,.8)" : `rgba(120,180,255,${sel ? .05 : .16})`;
+      ctx.lineWidth = Math.min(4, .6 + e.w / 3) / Math.sqrt(v.k);
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+    }
+    for (const n of nodes) {
+      const dim = sel && n.id !== sel && !nb.has(n.id);
+      ctx.globalAlpha = dim ? .2 : 1;
+      ctx.fillStyle = color(n); ctx.shadowColor = color(n); ctx.shadowBlur = n.id === sel ? 20 : 8;
+      ctx.beginPath();
+      if (n.kind === "milestone") { ctx.moveTo(n.x, n.y - n.r); ctx.lineTo(n.x + n.r, n.y); ctx.lineTo(n.x, n.y + n.r); ctx.lineTo(n.x - n.r, n.y); }
+      else if (n.kind === "folder" || n.kind === "activity") ctx.rect(n.x - n.r * .8, n.y - n.r * .8, n.r * 1.6, n.r * 1.6);
+      else ctx.arc(n.x, n.y, n.r, 0, 7);
+      ctx.fill(); ctx.shadowBlur = 0;
+      if (n.r > 9 || n.id === sel || nb.has(n.id) || v.k > 1.6) {
+        ctx.fillStyle = "#dbe7f7"; ctx.font = `${n.kind === "topic" ? 600 : 400} ${12 / Math.sqrt(v.k)}px Segoe UI, system-ui, sans-serif`;
+        ctx.fillText(n.label.length > 28 ? n.label.slice(0, 27) + "…" : n.label, n.x + n.r + 3, n.y + 4);
+      }
+    }
+    ctx.globalAlpha = 1;
+  };
+  const loop = () => { if (!document.body.contains(canvas)) return; if (NET.alpha > .021 || NET.drag) step(); draw(); NET.raf = requestAnimationFrame(loop); };
+  const toWorld = (cx, cy) => { const r = canvas.getBoundingClientRect(), v = NET.view; return [(cx - r.left - v.x) / v.k, (cy - r.top - v.y) / v.k]; };
+  const hit = (cx, cy) => { const [x, y] = toWorld(cx, cy); return nodes.find(n => (n.x - x) ** 2 + (n.y - y) ** 2 < (n.r + 4) ** 2); };
+  canvas.onpointerdown = e => {
+    canvas.setPointerCapture(e.pointerId);
+    const n = hit(e.clientX, e.clientY);
+    NET.drag = {n, sx: e.clientX, sy: e.clientY, vx: NET.view.x, vy: NET.view.y, moved: false};
+  };
+  canvas.onpointermove = e => {
+    const dr = NET.drag; if (!dr) return;
+    if (Math.abs(e.clientX - dr.sx) + Math.abs(e.clientY - dr.sy) > 4) dr.moved = true;
+    if (dr.n) { const [x, y] = toWorld(e.clientX, e.clientY); dr.n.x = x; dr.n.y = y; NET.alpha = Math.max(NET.alpha, .3); }
+    else { NET.view.x = dr.vx + e.clientX - dr.sx; NET.view.y = dr.vy + e.clientY - dr.sy; }
+  };
+  canvas.onpointerup = () => { const dr = NET.drag; NET.drag = null; if (dr && !dr.moved) selectNode(dr.n ? dr.n.id : null); };
+  canvas.onwheel = e => {
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect(), v = NET.view, k = Math.max(.2, Math.min(5, v.k * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    v.x = mx - (mx - v.x) * k / v.k; v.y = my - (my - v.y) * k / v.k; v.k = k;
+  };
+  if (!Object.keys(prev).length) for (let i = 0; i < 200; i++) step();
+  loop();
+}
+function selectNode(id) {
+  if (!NET) return;
+  NET.sel = id;
+  const box = $("#netInfo");
+  if (!box) return;
+  const n = S.network.nodes.find(x => x.id === id);
+  if (!n) { box.innerHTML = `<h2>Details</h2><p class="hint">Click a node.</p>`; return; }
+  const links = S.network.edges.filter(e => e.a === id || e.b === id).map(e => {
+    const o = S.network.nodes.find(x => x.id === (e.a === id ? e.b : e.a)); return {o, e};
+  }).filter(x => x.o).sort((a, b) => b.e.w - a.e.w);
+  const kindName = {contact: "Contact", person: "In mail, not a contact", topic: "Topic", activity: "Activity", milestone: "Milestone", folder: "Folder"}[n.kind];
+  box.innerHTML = `<h2>${esc(n.label)}</h2><p class="hint">${kindName}${n.org ? " · " + esc(n.org) : ""}${n.email ? " · " + esc(n.email) : ""}${n.files ? ` · ${n.files} tagged files` : ""}</p>
+    <div class="small muted">${n.degree} links · bridging score ${(n.betweenness * 100).toFixed(1)}</div>
+    <div style="margin-top:8px;max-height:280px;overflow:auto">${links.slice(0, 40).map(({o, e}) => `<div class="row small" style="justify-content:space-between"><a href="#" data-node="${esc(o.id)}">${esc(o.label)}</a><span class="muted">${esc(e.why.join(", "))}</span></div>`).join("")}</div>
+    <div class="row" style="margin-top:10px">${n.kind === "contact" ? `<button class="btn small" id="openN">Open contact</button>` : ""}
+      ${n.kind === "person" ? `<button class="btn small" id="addN">Add as contact</button>` : ""}
+      ${n.kind === "activity" ? `<button class="btn small" id="openN">Open activity</button>` : ""}</div>`;
+  $$("[data-node]", box).forEach(a => a.onclick = e => { e.preventDefault(); selectNode(a.dataset.node); });
+  const raw = id.slice(2);
+  if ($("#openN", box)) $("#openN", box).onclick = () => n.kind === "contact" ? contactDialog(byId("contacts", raw)) : activityDialog(byId("activities", raw));
+  if ($("#addN", box)) $("#addN", box).onclick = () => act(() => api("/api/contacts/from-mail", {method: "POST", body: {emails: [n.email]}}), "Added to contacts");
+}
+
+// ------------------------------------------------------------------ FILES
+async function viewFiles(main) {
+  const fmap = S.filemap, wd = settings().workdir;
+  const status = S.features.workdir;
+  main.innerHTML = `<div class="viewhead"><div><h1>Files</h1><p>A map of the working folder, tagged with your topics and the people files mention.</p></div>
+    <div class="spacer"></div><button class="btn primary" id="scan">${fmap.scanned_at ? "Rescan" : "Scan folder"}</button></div>
+    <div class="row small muted" style="margin-bottom:10px">
+      <span class="statusline"><span class="dot ${status === "primary" ? "ok" : status === "mirror" ? "warn" : "bad"}"></span>
+      ${!wd.primary && !wd.mirror ? "No working folder set (Setup)." : status === "primary" ? "Working folder reachable" : status === "mirror" ? "Working folder not reachable, using the mirror" : esc(status || "")}</span>
+      ${fmap.scanned_at ? `· last scan ${esc(fmap.scanned_at)} of ${esc(fmap.root || "")} · ${fmap.count} files${fmap.truncated ? " (stopped early: very large folder)" : ""}` : ""}</div>
+    <div id="fileBody"><div class="empty">Loading…</div></div>`;
+  $("#scan").onclick = () => busy("Scanning the folder…", () => act(() => api("/api/scan", {method: "POST", body: {}}), r => `Scanned ${r.filemap.count} files`)).then(() => { S.files = null; });
+  if (!fmap.scanned_at) { $("#fileBody").innerHTML = `<div class="panel empty">No scan yet. Set the working folder under Setup, then press Scan folder. Files on a hosted server can only be scanned if the folder exists on that server.</div>`; return; }
+  if (!S.files || S.files.scanned_at !== fmap.scanned_at) S.files = await api("/api/files");
+  drawFiles();
+}
+function drawFiles() {
+  const body = $("#fileBody"); if (!body) return;
+  const q = S.fileSearch.toLowerCase();
+  const files = S.files.files.filter(f => (!S.fileTopic || (S.fileTopic === "_none" ? !f.topics.length : f.topics.includes(S.fileTopic))) && (!q || f.path.toLowerCase().includes(q)));
+  const counts = {}; S.files.files.forEach(f => f.topics.forEach(t => counts[t] = (counts[t] || 0) + 1));
+  const untagged = S.files.files.filter(f => !f.topics.length).length;
+  const groups = {}; files.slice(0, 3000).forEach(f => (groups[f.folder || "(top level)"] = groups[f.folder || "(top level)"] || []).push(f));
+  const cname = id => (byId("contacts", id) || {}).name;
+  body.innerHTML = `<div class="row" style="margin-bottom:10px"><input type="search" id="fq" placeholder="Search file names" value="${esc(S.fileSearch)}" style="max-width:320px">
+    <div class="chips"><button class="chip" data-ft="" aria-pressed="${!S.fileTopic}">All ${S.files.files.length}</button>
+    ${settings().topics.map(t => `<button class="chip" data-ft="${esc(t.name)}" aria-pressed="${S.fileTopic === t.name}"><i style="background:${esc(t.color)}"></i>${esc(t.name)} ${counts[t.name] || 0}</button>`).join("")}
+    <button class="chip" data-ft="_none" aria-pressed="${S.fileTopic === "_none"}">No topic ${untagged}</button></div></div>
+    <div class="panel">${Object.keys(groups).sort().map(g => `<div class="folder">${esc(g)}</div>${groups[g].map(f => `<div class="file"><span class="ext">${esc(f.ext)}</span>
+      <span class="nm" title="${esc(f.path)}">${esc(f.name)}</span><span>${tags(f.topics)}</span>
+      <span class="small muted">${(f.contacts || []).map(cname).filter(Boolean).map(esc).join(", ")}</span>
+      <span class="small muted" style="white-space:nowrap">${esc(f.modified.slice(0, 10))}</span></div>`).join("")}`).join("") || `<div class="empty">No files match.</div>`}
+    ${files.length > 3000 ? `<p class="muted small">Showing the first 3000 of ${files.length}. Narrow the search to see more.</p>` : ""}</div>`;
+  const fq = $("#fq");
+  fq.oninput = () => { S.fileSearch = fq.value; const pos = fq.selectionStart; drawFiles(); const n = $("#fq"); n.focus(); n.setSelectionRange(pos, pos); };
+  $$(".chip[data-ft]", body).forEach(b => b.onclick = () => { S.fileTopic = b.dataset.ft; drawFiles(); });
+}
+
+// ------------------------------------------------------------------ MILESTONES
+function viewMilestones(main) {
+  const list = S.doc.milestones.slice().sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
+  const acts = id => S.doc.activities.filter(a => a.milestone === id);
+  main.innerHTML = `<div class="viewhead"><div><h1>Milestones</h1><p>Optional checkpoints. Link activities to them to track progress.</p></div>
+    <div class="spacer"></div><button class="btn primary" id="addM">+ Milestone</button></div>
+    ${list.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Milestone</th><th>Due</th><th>Status</th><th>Owner</th><th>Activities</th><th>Topics</th></tr></thead><tbody>
+    ${list.map(m => { const a = acts(m.id), done = a.filter(x => x.status === "done").length;
+      const late = m.due && m.due < S.today && m.status !== "done";
+      return `<tr class="click" data-id="${m.id}"><td><b>${esc(m.title)}</b></td><td${late ? ` style="color:var(--red)"` : ""}>${esc(m.due)}</td>
+      <td><span class="status s-${m.status.replace(/ /g, "-")}">${esc(m.status)}</span></td><td>${esc(m.owner)}</td><td>${a.length ? `${done}/${a.length} done` : "—"}</td><td>${tags(m.topics)}</td></tr>`; }).join("")}
+    </tbody></table></div>` : `<div class="panel empty">No milestones yet.</div>`}`;
+  $("#addM").onclick = () => milestoneDialog({});
+  $$("tr[data-id]", main).forEach(tr => tr.onclick = () => milestoneDialog(byId("milestones", tr.dataset.id)));
+}
+function milestoneDialog(m) {
+  const isNew = !m.id;
+  const d = dialog(`<h2>${isNew ? "New milestone" : "Edit milestone"}</h2>
+    <label class="f">Title</label><input name="title" value="${esc(m.title || "")}" required>
+    <div class="grid3"><div><label class="f">Due</label><input type="date" name="due" value="${esc(m.due || "")}"></div>
+      <div><label class="f">Status</label><select name="status">${opts(MS_STATUS.map(s => [s, s]), m.status || "not started")}</select></div>
+      <div><label class="f">Owner</label><input name="owner" value="${esc(m.owner || "")}"></div></div>
+    ${settings().topics.length ? `<label class="f">Topics</label>${multiPick("topics", topicOpts(), m.topics)}` : ""}
+    <label class="f">Notes</label><textarea name="notes">${esc(m.notes || "")}</textarea>
+    <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button>`}
+      <button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div>`);
+  const f = $("form", d);
+  f.addEventListener("submit", e => {
+    const v = e.submitter && e.submitter.value;
+    if (v === "delete") { if (confirm("Delete this milestone?")) act(() => api("/api/items/milestones/delete", {method: "POST", body: {id: m.id}}), "Deleted"); else e.preventDefault(); return; }
+    if (v !== "save") return;
+    const fd = new FormData(f);
+    act(() => api("/api/items/milestones", {method: "POST", body: {item: {...m, title: fd.get("title"), due: fd.get("due"), status: fd.get("status"),
+      owner: fd.get("owner"), notes: fd.get("notes"), topics: picked(f, "topics")}}}), "Saved");
+  });
+}
+
+// ------------------------------------------------------------------ ACTIVITIES
+function viewActivities(main) {
+  main.innerHTML = `<div class="viewhead"><div><h1>Activities</h1><p>The project's work packages, with dates, people and dependencies.</p></div>
+    <div class="spacer"></div><div class="chips"><button class="chip" data-am="timeline" aria-pressed="${S.actMode === "timeline"}">Timeline</button>
+    <button class="chip" data-am="table" aria-pressed="${S.actMode === "table"}">Table</button></div>
+    <button class="btn primary" id="addA">+ Activity</button></div><div id="actBody"></div>`;
+  $$(".chip[data-am]", main).forEach(b => b.onclick = () => { S.actMode = b.dataset.am; render(); });
+  $("#addA").onclick = () => activityDialog({});
+  const body = $("#actBody");
+  const list = S.doc.activities.slice().sort((a, b) => (a.start || "9999").localeCompare(b.start || "9999") || a.title.localeCompare(b.title));
+  if (!list.length) { body.innerHTML = `<div class="panel empty">No activities yet.</div>`; return; }
+  const ms = id => (byId("milestones", id) || {}).title || "";
+  const cn = ids => ids.map(i => (byId("contacts", i) || {}).name).filter(Boolean).join(", ");
+  if (S.actMode === "table") {
+    body.innerHTML = `<div class="tablewrap"><table class="t"><thead><tr><th>Activity</th><th>Start</th><th>End</th><th>Status</th><th>Owner</th><th>Milestone</th><th>People</th><th>Topics</th></tr></thead><tbody>
+    ${list.map(a => `<tr class="click" data-id="${a.id}"><td><b>${esc(a.title)}</b></td><td>${esc(a.start)}</td><td>${esc(a.end)}</td><td><span class="status s-${a.status.replace(/ /g, "-")}">${esc(a.status)}</span></td>
+      <td>${esc(a.owner)}</td><td>${esc(ms(a.milestone))}</td><td class="small">${esc(cn(a.contacts))}</td><td>${tags(a.topics)}</td></tr>`).join("")}</tbody></table></div>`;
+    $$("tr[data-id]", body).forEach(tr => tr.onclick = () => activityDialog(byId("activities", tr.dataset.id)));
+    return;
+  }
+  // timeline
+  const dates = [...list.flatMap(a => [a.start, a.end]), ...S.doc.milestones.map(m => m.due), S.today].filter(Boolean).sort();
+  const d0 = new Date(dates[0] + "T00:00:00"); d0.setDate(1);
+  const d1 = new Date(dates[dates.length - 1] + "T00:00:00"); d1.setMonth(d1.getMonth() + 1, 1);
+  const days = Math.max(31, (d1 - d0) / 864e5), PX = Math.max(3, Math.min(14, 1100 / days)), LW = 260;
+  const x = s => LW + ((new Date(s + "T00:00:00") - d0) / 864e5) * PX;
+  let months = "";
+  for (let m = new Date(d0); m < d1; m.setMonth(m.getMonth() + 1)) months += `<div class="g-month" style="left:${x(isoDay(m))}px">${m.toLocaleDateString(undefined, {month: "short", year: "2-digit"})}</div>`;
+  const rowY = {};
+  const rows = list.map((a, i) => {
+    rowY[a.id] = 28 + i * 30 + 15;
+    const s = a.start || a.end, e = a.end || a.start;
+    const bar = s ? `<div class="g-bar${a.status === "done" ? " done" : ""}" data-id="${a.id}" style="left:${x(s)}px;width:${Math.max(PX, x(e) - x(s) + PX)}px" title="${esc(a.title)}">${esc(cn(a.contacts) || a.owner)}</div>` : "";
+    return `<div class="g-row"><div style="position:absolute;left:8px;top:6px;width:${LW - 16}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;cursor:pointer" data-id="${a.id}">${esc(a.title)}</div>${bar}</div>`;
+  }).join("");
+  const msMarks = S.doc.milestones.filter(m => m.due).map(m => `<div class="g-ms" style="left:${x(m.due) - 7}px;top:7px" title="${esc(m.title)} (${m.due})"></div>`).join("");
+  const W = x(isoDay(d1)) + 40, H = 28 + list.length * 30;
+  const arrows = S.doc.links.filter(l => rowY[l.from] && rowY[l.to]).map(l => {
+    const a = byId("activities", l.from), b = byId("activities", l.to);
+    const x1 = x(a.end || a.start || S.today) + PX, y1 = rowY[l.from], x2 = x(b.start || b.end || S.today), y2 = rowY[l.to];
+    return `<path d="M${x1} ${y1} C ${x1 + 30} ${y1}, ${x2 - 30} ${y2}, ${x2} ${y2}" fill="none" stroke="${l.kind === "depends" ? "#ffb547" : "#4fd1ff"}" stroke-width="1.4" opacity=".7" marker-end="url(#ah)"/>`;
+  }).join("");
+  body.innerHTML = `<div class="gantt" style="height:${Math.min(H + 20, 700)}px"><div style="position:relative;width:${W}px;height:${H}px">
+    <div class="g-head">${months}<div style="position:absolute;top:0;left:0;height:28px;line-height:28px;padding-left:8px;width:${LW}px" class="small muted">Activity</div>${msMarks}</div>
+    <div class="g-today" style="left:${x(S.today)}px"></div>${rows}
+    <svg width="${W}" height="${H}"><defs><marker id="ah" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#ffb547"/></marker></defs>${arrows}</svg></div></div>
+    <p class="small muted">Amber diamonds are milestones; arrows are dependencies. Click an activity to edit it.</p>`;
+  $$("[data-id]", body).forEach(el => el.onclick = () => activityDialog(byId("activities", el.dataset.id)));
+}
+function activityDialog(a) {
+  const isNew = !a.id;
+  const others = S.doc.activities.filter(x => x.id !== a.id).map(x => [x.id, x.title]);
+  const dependsOn = S.doc.links.filter(l => l.to === a.id && l.kind === "depends").map(l => l.from);
+  const d = dialog(`<h2>${isNew ? "New activity" : "Edit activity"}</h2>
+    <label class="f">Title</label><input name="title" value="${esc(a.title || "")}" required>
+    <div class="grid3"><div><label class="f">Start</label><input type="date" name="start" value="${esc(a.start || "")}"></div>
+      <div><label class="f">End</label><input type="date" name="end" value="${esc(a.end || "")}"></div>
+      <div><label class="f">Status</label><select name="status">${opts(ACT_STATUS.map(s => [s, s]), a.status || "planned")}</select></div></div>
+    <div class="grid2"><div><label class="f">Owner</label><input name="owner" value="${esc(a.owner || "")}"></div>
+      ${mod("milestones") ? `<div><label class="f">Milestone</label><select name="milestone">${opts(S.doc.milestones.map(m => [m.id, m.title]), a.milestone, "—")}</select></div>` : ""}</div>
+    ${mod("contacts") ? `<label class="f">People</label>${multiPick("contacts", contactOpts(), a.contacts)}` : ""}
+    ${settings().topics.length ? `<label class="f">Topics</label>${multiPick("topics", topicOpts(), a.topics)}` : ""}
+    ${others.length ? `<label class="f">Depends on <small>(must finish first)</small></label>${multiPick("deps", others, dependsOn)}` : ""}
+    <label class="f">Notes</label><textarea name="notes">${esc(a.notes || "")}</textarea>
+    <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button>`}
+      <button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div>`, {wide: true});
+  const f = $("form", d);
+  f.addEventListener("submit", e => {
+    const v = e.submitter && e.submitter.value;
+    if (v === "delete") { if (confirm("Delete this activity and its dependency links?")) act(() => api("/api/items/activities/delete", {method: "POST", body: {id: a.id}}), "Deleted"); else e.preventDefault(); return; }
+    if (v !== "save") return;
+    const fd = new FormData(f);
+    const deps = picked(f, "deps");
+    act(async () => {
+      const r = await api("/api/items/activities", {method: "POST", body: {item: {...a, title: fd.get("title"), start: fd.get("start"), end: fd.get("end"),
+        status: fd.get("status"), owner: fd.get("owner"), milestone: fd.get("milestone") || "", notes: fd.get("notes"),
+        contacts: picked(f, "contacts"), topics: picked(f, "topics")}}});
+      const id = r.item.id;
+      const cur = S.doc.links.filter(l => l.to === id && l.kind === "depends");
+      for (const l of cur) if (!deps.includes(l.from)) await api("/api/items/links/delete", {method: "POST", body: {id: l.id}});
+      for (const from of deps) if (!cur.some(l => l.from === from)) await api("/api/items/links", {method: "POST", body: {item: {from, to: id, kind: "depends"}}});
+    }, "Saved");
+  });
+}
+
+// ------------------------------------------------------------------ SETUP
+function viewSetup(main) {
+  const s = settings(), F = S.features;
+  const first = !s.setup_done;
+  main.innerHTML = `<div class="viewhead"><div><h1>${first ? "Welcome" : "Setup"}</h1>
+    <p>${first ? "Set up your project in a few steps. Everything can be changed later, and sections you don't need can be switched off." : "Project settings. Changes apply for everyone using this board."}</p></div></div>
+    <div class="stack">
+    <section class="panel"><h2>1 · Project</h2>
+      <div class="grid3"><div><label class="f">Project name</label><input id="pName" value="${esc(s.project_name)}"></div>
+      <div><label class="f">Your name</label><input id="pOwner" value="${esc(s.owner)}"></div>
+      <div><label class="f">Your email <small>(left out of the network)</small></label><input type="email" id="pOwnerEmail" value="${esc(s.owner_email || "")}"></div></div>
+      <label class="f">Sections</label><div class="toggles">${[["tasks", "To-do board & calendar"], ["contacts", "Contacts (CRM)"], ["network", "Network"], ["files", "File map"], ["email", "Email"], ["milestones", "Milestones"], ["activities", "Activities"]]
+        .map(([k, l]) => `<label><input type="checkbox" data-mod="${k}"${s.modules[k] ? " checked" : ""}> ${l}</label>`).join("")}</div>
+      <div class="row" style="margin-top:14px"><button class="btn primary" id="saveProject">Save</button></div></section>
+
+    <section class="panel"><h2>2 · Working folder</h2>
+      <p class="hint">The folder where the project's files live. If it's on a network drive, add a mirror (a synced local copy) to use whenever the drive can't be reached. Paths are on the computer that runs Stellar PM${F.local ? " (this computer)" : " (the server)"}.</p>
+      <div class="grid2"><div><label class="f">Working folder</label><input id="wdP" placeholder="${F.windows ? "e.g. O:\\\\Projects\\\\MyProject" : "e.g. /home/me/Projects/MyProject"}" value="${esc(s.workdir.primary)}"></div>
+      <div><label class="f">Mirror <small>(optional)</small></label><input id="wdM" placeholder="${F.windows ? "e.g. C:\\\\Users\\\\me\\\\Project mirror" : "e.g. /home/me/project-mirror"}" value="${esc(s.workdir.mirror)}"></div></div>
+      <label class="f">Skip folders named</label><input id="wdIgnore" value="${esc((s.ignore_dirs || []).join(", "))}">
+      <div class="row" style="margin-top:14px"><button class="btn primary" id="saveWd">Save</button><button class="btn" id="scanWd">Save and scan</button>
+      <span class="statusline"><span class="dot ${F.workdir === "primary" ? "ok" : F.workdir === "mirror" ? "warn" : "bad"}"></span>${F.workdir === "primary" ? "Working folder reachable" : F.workdir === "mirror" ? "Using the mirror" : F.workdir ? esc(F.workdir) : "Not set"}</span></div></section>
+
+    <section class="panel"><h2>3 · Topics &amp; keywords</h2>
+      <p class="hint">Topics tag files, mail and people. A file or message gets a topic when its name, text or subject contains the topic name or one of its keywords.</p>
+      <div id="topics">${s.topics.map(topicRow).join("")}</div>
+      <div class="row" style="margin-top:8px"><button class="btn small" id="addTopic">+ Topic</button><div class="spacer"></div><button class="btn primary" id="saveTopics">Save topics</button></div></section>
+
+    <section class="panel"><h2>4 · Contact fields</h2>
+      <p class="hint">Choose what you track about each person. Fill fields by hand, import a CSV, or let Claude suggest values for you to review.</p>
+      <div id="cfields">${s.contact_fields.map(fieldRow).join("")}</div>
+      <div class="row" style="margin-top:8px"><button class="btn small" id="addField">+ Field</button><div class="spacer"></div><button class="btn primary" id="saveFields">Save fields</button></div></section>
+
+    <section class="panel"><h2>5 · Email</h2>
+      <p class="hint">Stellar PM reads only who wrote to whom, when and the subject line, to build the network and suggest contacts. Message bodies are not stored.</p>
+      <div class="grid3"><div><label class="f">Mail source</label><select id="emMode">${opts([["off", "Off"], ["imap", "IMAP mailbox"], ["outlook", "Outlook desktop app (Windows)"], ["eml", "Folder of .eml files"]], s.email.mode)}</select></div>
+        <div><label class="f">Look back (days)</label><input type="number" id="emDays" min="1" max="3650" value="${s.email.days}"></div></div>
+      <div id="emImap" class="grid3" ${s.email.mode === "imap" ? "" : "hidden"}><div><label class="f">IMAP server</label><input id="emHost" placeholder="e.g. imap.gmail.com" value="${esc(s.email.host)}"></div>
+        <div><label class="f">Port</label><input type="number" id="emPort" value="${s.email.port}"></div><div><label class="f">User name</label><input id="emUser" value="${esc(s.email.username)}"></div>
+        <div style="grid-column:1/-1" class="small ${F.imap_password_set ? "muted" : ""}" ${F.imap_password_set ? "" : 'style="color:var(--amber)"'}>${F.imap_password_set ? "Mail password is set on the server." : "Set the STELLAR_IMAP_PASSWORD environment variable on the server (use an app password). Passwords are never stored in the project."}</div></div>
+      <div id="emEml" ${s.email.mode === "eml" ? "" : "hidden"}><label class="f">Folder with .eml files</label><input id="emDir" value="${esc(s.email.eml_dir)}"></div>
+      <div id="emOutlook" class="small muted" ${s.email.mode === "outlook" ? "" : "hidden"} style="margin-top:8px">Reads the Inbox, Sent Items and Calendar of the Outlook app on this PC. Needs <span class="mono">pip install pywin32</span>, and Outlook must be installed. Only works when Stellar PM runs on your own Windows computer.</div>
+      <div class="row" style="margin-top:14px"><button class="btn primary" id="saveMail">Save</button><button class="btn" id="readMail">Save and read mail</button>
+        <span class="small muted">${S.mail.fetched_at ? `Last read ${esc(S.mail.fetched_at)} · ${S.mail.count} messages` : "Not read yet"}</span></div></section>
+
+    <section class="panel"><h2>6 · Meetings &amp; reminders</h2>
+      <p class="hint">A reminder window pops up before each meeting, including invitations you haven't answered yet. Meetings come from cards marked Meeting, invitations in your mail, and an optional calendar link (Outlook: Settings → Calendar → Shared calendars → Publish a calendar → ICS link; Google: Settings → Integrate calendar → secret address in iCal format).
+      Keep the board open in a browser tab for reminders to appear.</p>
+      <div class="grid2"><div><label class="f">Calendar link (ICS) <small>(private, treat like a password)</small></label><input type="url" id="calUrl" value="${esc(s.calendar.ics_url)}" placeholder="https://…/calendar.ics"></div>
+        <div><label class="f">Remind me this many minutes before</label><input type="number" id="remMin" min="0" max="120" value="${s.reminder_minutes}"></div></div>
+      <div class="row" style="margin-top:14px"><button class="btn primary" id="saveCal">Save</button><button class="btn" id="notif">Allow desktop notifications</button>
+        <button class="btn" id="testRem">Test reminder</button><span class="small muted">${S.events.length} upcoming items</span></div></section>
+
+    <section class="panel"><h2>7 · Data</h2>
+      <p class="hint">Download everything as Excel, or keep a full backup you can load again. ${F.local ? "Data is kept in the data folder next to the program." : "On a free hosted server, data can be lost when the server restarts. Download a backup regularly."}</p>
+      <div class="row"><a class="btn" href="/api/export.xlsx">Download Excel</a><a class="btn" href="/api/backup.json">Download backup</a>
+        <label class="btn" style="cursor:pointer">Load backup…<input type="file" accept=".json,application/json" id="restoreFile" hidden></label>
+        <button class="btn" id="showHist">Change history</button></div><div id="hist"></div></section>
+    ${first ? `<div class="row"><button class="btn primary" id="finish">Finish setup and open the board</button></div>` : ""}
+    <p class="small muted">Stellar PM ${esc(F.version || "")} · ${F.local ? "local mode (only this computer)" : "shared mode (sign-in required)"}${F.claude_api ? " · Claude API connected" : ""}</p>
+    </div>`;
+  const saveSet = (body, msg) => act(() => api("/api/settings", {method: "POST", body}), msg || "Saved");
+  $("#saveProject").onclick = () => saveSet({project_name: $("#pName").value, owner: $("#pOwner").value, owner_email: $("#pOwnerEmail").value,
+    modules: Object.fromEntries($$("[data-mod]").map(c => [c.dataset.mod, c.checked]))});
+  const wd = () => ({workdir: {primary: $("#wdP").value, mirror: $("#wdM").value}, ignore_dirs: $("#wdIgnore").value.split(",").map(x => x.trim()).filter(Boolean)});
+  $("#saveWd").onclick = () => saveSet(wd());
+  $("#scanWd").onclick = async () => { await api("/api/settings", {method: "POST", body: wd()}).catch(e => toast(e.message, true));
+    busy("Scanning the folder…", () => act(() => api("/api/scan", {method: "POST", body: {}}), r => `Scanned ${r.filemap.count} files`)); };
+  $("#addTopic").onclick = () => $("#topics").insertAdjacentHTML("beforeend", topicRow({name: "", keywords: [], color: "#a5b4fc"}));
+  $("#addField").onclick = () => $("#cfields").insertAdjacentHTML("beforeend", fieldRow({label: "", type: "text"}));
+  const stack = $(".stack", main);
+  stack.addEventListener("click", e => { const x = e.target.closest("[data-remove]"); if (x) x.parentElement.remove(); });
+  stack.addEventListener("change", e => { if (e.target.matches(".ftype")) { const o = e.target.parentElement.querySelector(".fopts"); o.disabled = e.target.value !== "select"; } });
+  $("#saveTopics").onclick = () => saveSet({topics: $$("#topics .editor-row").map(r => ({name: $(".tname", r).value, keywords: $(".tkw", r).value, color: $(".tcol", r).value})).filter(t => t.name.trim())}, "Topics saved. Rescan files and reread mail to apply them.");
+  $("#saveFields").onclick = () => saveSet({contact_fields: $$("#cfields .editor-row").map(r => ({key: r.dataset.key || "", label: $(".flabel", r).value, type: $(".ftype", r).value, options: $(".fopts", r).value})).filter(f => f.label.trim())});
+  $("#emMode").onchange = () => { const m = $("#emMode").value; $("#emImap").hidden = m !== "imap"; $("#emEml").hidden = m !== "eml"; $("#emOutlook").hidden = m !== "outlook"; };
+  const mailBody = () => ({email: {mode: $("#emMode").value, days: +$("#emDays").value || 60, host: $("#emHost").value, port: +$("#emPort").value || 993,
+                                   username: $("#emUser").value, eml_dir: $("#emDir").value}});
+  $("#saveMail").onclick = () => saveSet(mailBody());
+  $("#readMail").onclick = async () => { await api("/api/settings", {method: "POST", body: mailBody()}).catch(e => toast(e.message, true));
+    busy("Reading mail…", () => act(() => api("/api/mail/fetch", {method: "POST", body: {}}), r => `Read ${r.mail.count} messages`)).then(loadEvents); };
+  $("#saveCal").onclick = () => saveSet({calendar: {ics_url: $("#calUrl").value}, reminder_minutes: +$("#remMin").value}).then(async () => {
+    try { const r = await api("/api/calendar/refresh", {method: "POST", body: {}}); S.events = r.events; S.eventsError = r.error; S.reminderMinutes = r.reminder_minutes;
+      if (r.error) toast(r.error, true); render(); } catch (e) { toast(e.message, true); } });
+  $("#notif").onclick = () => { if (!("Notification" in window)) return toast("This browser has no desktop notifications.", true);
+    Notification.requestPermission().then(p => toast(p === "granted" ? "Notifications on" : "Notifications not allowed", p !== "granted")); };
+  $("#testRem").onclick = () => showReminder({uid: "test" + Date.now(), title: "Test meeting", start: new Date(Date.now() + 5 * 60000).toISOString().slice(0, 19).replace("T", " "), end: ""}, 5);
+  $("#restoreFile").onchange = async e => {
+    const file = e.target.files[0]; if (!file) return;
+    if (!confirm("Replace everything on this board with the backup? The current state stays in the change history.")) return;
+    act(async () => api("/api/backup", {method: "POST", body: await file.text(), raw: true}), "Backup loaded");
+  };
+  $("#showHist").onclick = async () => {
+    const r = await api("/api/history").catch(e => (toast(e.message, true), null)); if (!r) return;
+    $("#hist").innerHTML = `<div class="tablewrap" style="margin-top:10px;max-height:320px"><table class="t"><thead><tr><th>#</th><th>When</th><th>Who</th><th>What</th><th></th></tr></thead><tbody>
+      ${r.history.map(h => `<tr><td>${h.rev}</td><td>${esc(h.at)}</td><td>${esc(h.by)}</td><td>${esc(h.what)}</td><td>${h.rev === S.doc.rev ? "current" : `<button class="btn small" data-rev="${h.rev}">Go back to this</button>`}</td></tr>`).join("")}</tbody></table></div>`;
+    $$("[data-rev]").forEach(b => b.onclick = () => confirm(`Go back to how the board was after change #${b.dataset.rev}? Later changes stay in the history.`) &&
+      act(() => api("/api/restore", {method: "POST", body: {rev: +b.dataset.rev}}), "Restored"));
+  };
+  if ($("#finish")) $("#finish").onclick = async () => {
+    await saveSet({project_name: $("#pName").value, owner: $("#pOwner").value, owner_email: $("#pOwnerEmail").value, setup_done: true,
+      modules: Object.fromEntries($$("[data-mod]").map(c => [c.dataset.mod, c.checked]))}, "All set");
+    S.view = "today"; render();
+  };
+}
+function topicRow(t) {
+  return `<div class="editor-row"><input class="tname" placeholder="Topic" value="${esc(t.name)}">
+    <input class="tkw" placeholder="Keywords, separated by commas" value="${esc((t.keywords || []).join(", "))}">
+    <input type="color" class="tcol" value="${esc(t.color || "#a5b4fc")}"><button class="btn small ghost" data-remove title="Remove">✕</button></div>`;
+}
+function fieldRow(f) {
+  return `<div class="editor-row fields" data-key="${esc(f.key || "")}"><input class="flabel" placeholder="Field name" value="${esc(f.label)}">
+    <select class="ftype">${opts([["text", "Text"], ["email", "Email"], ["phone", "Phone"], ["url", "Web link"], ["date", "Date"], ["number", "Number"], ["select", "Choice list"], ["longtext", "Long text"]], f.type)}</select>
+    <input class="fopts" placeholder="Choices, separated by commas" value="${esc((f.options || []).join(", "))}"${f.type === "select" ? "" : " disabled"}>
+    <button class="btn small ghost" data-remove title="Remove">✕</button></div>`;
+}
+
+// ------------------------------------------------------------------ start
+async function boot() {
+  try { await api("/api/state"); } catch (e) { $("#main").innerHTML = `<div class="panel empty">${esc(e.message)}</div>`; return; }
+  const want = location.hash.slice(1);
+  S.view = !S.doc.settings.setup_done ? "setup" : (VIEWS.some(([v]) => v === want) ? want : "today");
+  render();
+  await loadEvents();
+  if (S.view === "today") render();
+  setInterval(() => { if (!S.snoozeUntil || Date.now() > S.snoozeUntil) checkReminders(); }, 15000);
+  setInterval(loadEvents, 5 * 60000);
+  // pick up other people's changes and a new day
+  setInterval(async () => {
+    if (document.querySelector("dialog") || document.querySelector(".card.dragging")) return;
+    const rev = S.doc.rev, day = S.today;
+    try { const r = await fetch("/api/state", {headers: {"X-Stellar": "1"}}); if (r.ok) { const j = await r.json(); if (j.doc.rev !== rev || j.today !== day) { absorb(j); if (!["network", "setup"].includes(S.view)) render(); } } } catch (e) {}
+  }, 60000);
+  setTimeout(checkReminders, 2000);
+}
+boot();

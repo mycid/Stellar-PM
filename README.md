@@ -1,0 +1,106 @@
+# Stellar PM
+
+A small, self-hosted project-management board for one project team. It's built around a simple daily workflow:
+
+- **To-do board.** Today / Tomorrow / Later columns. Drag cards to plan the day and set high, medium or low priority with one click. A month calendar shows scheduled cards, meetings and milestones.
+- **Meeting reminders.** A window pops up a few minutes before every meeting, including invitations you haven't answered yet. Meetings come from your calendar link, invitations in your mail, or cards marked *Meeting*.
+- **Contacts (CRM).** You choose which fields to track. Fill them in by hand, import a CSV, add people found in your mail, or let Claude suggest values that you review before saving.
+- **Network.** Shows who works on what, who writes to whom and which topics connect them, with key connectors and people who aren't linked to anything yet.
+- **File map.** Scans the project's working folder and tags each file with topics and the people it mentions. If the main folder (e.g. a network drive) can't be reached, it falls back to a mirror copy.
+- **Topics and keywords.** One list of topics, each with keywords, tags files, mail and people across the board.
+- **Milestones and activities** (optional). Dates, owners, people, dependencies and a timeline.
+- **Excel export, backups and change history.** You can go back to any of the last 60 changes.
+
+It uses only Python's standard library: no `pip install`, no database and no build step.
+
+## Run it on your own computer
+
+You need Python 3.10 or newer.
+
+```bash
+git clone https://github.com/mycid/stellar-pm.git
+cd stellar-pm
+python stellar_server.py
+```
+
+The board opens at <http://127.0.0.1:8765/>. On Windows you can double-click **Start Stellar PM.bat** instead. In this local mode there's no sign-in, and only your own computer can reach the board. On the first visit, the Setup page walks you through the project name, working folder, topics, contact fields, email and reminders.
+
+Data is kept in `data/` next to the program (`project.json`, plus the file map, mail index and snapshots). This folder is never committed to Git.
+
+## Deploy to Render (auto-deploy from GitHub)
+
+1. **Make a password hash** on your own computer:
+   ```bash
+   python stellar_server.py --set-password
+   ```
+   Keep the printed `pbkdf2_sha256$…` value private.
+2. In Render, choose **New → Blueprint** and select this repository. Render reads `render.yaml` and creates the web service.
+3. When it asks for environment variables, paste the hash into **`STELLAR_PASSWORD_HASH`**. You can leave the optional ones (`STELLAR_USERNAME`, `STELLAR_IMAP_PASSWORD`, `ANTHROPIC_API_KEY`) empty.
+4. Open the service URL and sign in with user name `stellar` (or your `STELLAR_USERNAME`) and your password. Each person types their own name, which appears in the change history.
+
+Every push to `main` now redeploys automatically. Without a password hash, the server refuses to start on a public address.
+
+**Storage on Render.** On the free plan, the disk is wiped whenever the service restarts or redeploys, and free services also sleep when idle. Use **Setup → Data → Download backup** regularly and **Load backup…** after a redeploy. For data that persists, use a paid instance, attach a disk (for example at `/var/data`) and set `STELLAR_DATA_DIR=/var/data`. Run one instance only.
+
+**What works where.** A hosted board can only scan folders that exist on that server, and it can't use the Outlook desktop app. Hosted, use IMAP or a calendar link. For the file map and Outlook, run Stellar PM on your own PC.
+
+## Email and calendar
+
+| Source | Where it works | Setup |
+|---|---|---|
+| IMAP | anywhere | Server, port and user name under Setup. Put the password (use an app password) in the `STELLAR_IMAP_PASSWORD` environment variable; it is never stored in the project. |
+| Outlook desktop | your own Windows PC | `pip install pywin32`. Reads the Inbox, Sent Items and Calendar, including invitations you haven't answered yet. |
+| .eml folder | anywhere | Point to a folder of saved messages. |
+| Calendar link (ICS) | anywhere | Outlook: *Settings → Calendar → Shared calendars → Publish a calendar*. Google: *Settings → Integrate calendar → Secret address in iCal format*. |
+
+Only headers are kept: sender, recipients, date and subject. Meeting invitations are parsed for reminders. Message bodies are not stored.
+
+Reminders appear while the board is open in a browser tab. Click **Allow desktop notifications** under Setup to get them even when the tab is in the background.
+
+## Filling in contacts with Claude
+
+Under **Contacts → Fill in with Claude**, pick contacts and then either:
+
+- **Copy prompt**, paste it into Claude, and paste the JSON answer back. Nothing leaves the server. Or:
+- **Ask Claude now**, which is available if `ANTHROPIC_API_KEY` is set on the server. Contact names, emails and recent mail subjects are then sent to the Anthropic API, so only enable this if you're allowed to share that data. The model can be changed with `STELLAR_CLAUDE_MODEL`.
+
+You see every suggestion before anything is saved.
+
+## Configuration
+
+| Variable | Purpose |
+|---|---|
+| `STELLAR_PASSWORD_HASH` | Sign-in password hash. Required unless the board only listens on 127.0.0.1. |
+| `STELLAR_USERNAME` | Shared sign-in user name (default `stellar`). |
+| `STELLAR_DATA_DIR` | Data folder (default `./data`). |
+| `STELLAR_SECURE_COOKIE` | `1` when served over HTTPS (automatic on Render). |
+| `STELLAR_IMAP_PASSWORD` | Mailbox password for IMAP mode. |
+| `STELLAR_CALENDAR_URL` | Calendar link, as an alternative to saving it in Setup. |
+| `ANTHROPIC_API_KEY`, `STELLAR_CLAUDE_MODEL` | Optional direct Claude assistance. |
+| `PORT` | Port to listen on (default 8765). |
+
+## Development
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+| File | What it does |
+|---|---|
+| `stellar_server.py` | HTTP server, sign-in and API |
+| `store.py` | JSON storage, validation, snapshots and restore |
+| `filemap.py` | Folder scan, text from docx/xlsx/pptx/txt, topic and contact tagging |
+| `mail.py` | IMAP / Outlook / .eml header reader and address book |
+| `calendar_feed.py` | ICS reader with daily and weekly repeats |
+| `network.py` | Graph, betweenness centrality and clusters |
+| `xlsx_export.py` | Excel export with no dependencies |
+| `claude_assist.py` | Prompt building, reply parsing and optional API call |
+| `web/` | The board: `index.html`, `app.js`, `style.css` |
+
+## Security notes
+
+- Sign-in uses one shared account with a salted PBKDF2 hash, rate limiting, HttpOnly SameSite cookies and a CSRF header. Display names are self-declared.
+- Sessions end when the server restarts.
+- For sensitive data, put the board behind your organisation's single sign-on or VPN.
+
+MIT licensed.

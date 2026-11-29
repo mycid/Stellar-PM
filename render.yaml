@@ -1,0 +1,24 @@
+# Render Blueprint: New > Blueprint in the Render dashboard, pick this repo.
+# Every push to main redeploys automatically.
+services:
+  - type: web
+    name: stellar-pm
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && python -m py_compile stellar_server.py store.py auth.py filemap.py mail.py calendar_feed.py network.py xlsx_export.py claude_assist.py
+    startCommand: python stellar_server.py --host 0.0.0.0 --no-browser
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: STELLAR_SECURE_COOKIE
+        value: "1"
+      - key: STELLAR_PASSWORD_HASH   # required: make it with  python stellar_server.py --set-password
+        sync: false
+      - key: STELLAR_USERNAME         # optional, default "stellar"
+        sync: false
+      - key: STELLAR_IMAP_PASSWORD    # optional, for IMAP mail
+        sync: false
+      - key: ANTHROPIC_API_KEY        # optional, lets the board ask Claude directly
+        sync: false

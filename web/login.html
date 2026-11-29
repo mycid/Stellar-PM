@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stellar PM · sign in</title>
+<link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" type="image/png" href="/stellar-32.png">
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#050a13">
+<link rel="stylesheet" href="/style.css">
+<style>
+.wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px 16px}
+form{width:min(400px,100%);background:rgba(10,20,36,.92);border:1px solid rgba(79,209,255,.35);border-radius:16px;padding:28px 24px;box-shadow:0 0 40px rgba(79,209,255,.12)}
+h1{margin:10px 0 0;font:600 24px var(--head);letter-spacing:.14em;text-transform:uppercase;color:#fff}
+p.sub{margin:4px 0 14px;color:var(--mute);font-size:14px}
+.bar{display:flex;gap:4px}.bar i{flex:1;height:5px;border-radius:3px}
+button{width:100%;margin-top:18px;min-height:46px;justify-content:center}
+.err{color:var(--red);font-size:14px;min-height:20px;margin-top:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <form id="f" autocomplete="on">
+    <div class="bar"><i style="background:#ffb547"></i><i style="background:#4fd1ff"></i><i style="background:#ff7a59"></i><i style="background:#e879f9"></i><i style="background:#5cf2a5"></i><i style="background:#a5b4fc"></i></div>
+    <h1>Stellar PM</h1>
+    <p class="sub">Sign in with the team account</p>
+    <label class="f" for="u">User name</label><input id="u" name="username" autocomplete="username" required autofocus>
+    <label class="f" for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+    <label class="f" for="n">Your name <small>(shown in the change history)</small></label><input id="n" name="name" autocomplete="name">
+    <div class="err" id="err" role="alert"></div>
+    <button class="btn primary" id="go" type="submit">Sign in</button>
+  </form>
+</div>
+<script>
+"use strict";
+const f=document.getElementById("f"), err=document.getElementById("err"), go=document.getElementById("go"), n=document.getElementById("n");
+try{ n.value=localStorage.getItem("stellar_name")||""; }catch(e){}
+f.addEventListener("submit", async e=>{
+  e.preventDefault(); err.textContent=""; go.disabled=true; go.textContent="Signing in…";
+  try{ localStorage.setItem("stellar_name", n.value.trim()); }catch(e){}
+  try{
+    const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json","X-Stellar":"1"},
+      body:JSON.stringify({username:document.getElementById("u").value,password:document.getElementById("p").value,name:n.value})});
+    const j=await r.json().catch(()=>({}));
+    if(r.ok){ const nx=new URLSearchParams(location.search).get("next")||"/"; location.href=(/^\/(?!\/)/.test(nx)?nx:"/"); return; }
+    err.textContent=j.error||"Could not sign in.";
+  }catch(ex){ err.textContent="The board can't be reached."; }
+  go.disabled=false; go.textContent="Sign in"; document.getElementById("p").select();
+});
+</script>
+</body>
+</html>

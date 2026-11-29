@@ -1,0 +1,7 @@
+# Project data, mail indexes and secrets never belong in Git.
+data/
+*.b64
+.env
+.env.*
+__pycache__/
+*.pyc
