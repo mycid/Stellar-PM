@@ -31,7 +31,7 @@ a{color:var(--cyan)}
 .who{color:var(--mute);font-size:13px}
 
 /* buttons & inputs */
-.btn{display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:0 14px;border-radius:10px;border:1px solid var(--line2);background:var(--panel);color:var(--text);font-weight:600;white-space:nowrap}
+.btn{text-decoration:none;display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:0 14px;border-radius:10px;border:1px solid var(--line2);background:var(--panel);color:var(--text);font-weight:600;white-space:nowrap}
 .btn:hover{border-color:var(--cyan)}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn.ghost{background:transparent;border-color:transparent;color:var(--mute)}

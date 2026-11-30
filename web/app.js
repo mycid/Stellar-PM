@@ -301,13 +301,13 @@ function upcomingToday() {
   return S.events.filter(e => !e.all_day && e.start.slice(0, 10) === S.today && parseWhen(e.start) > new Date()).slice(0, 6);
 }
 async function loadEvents() {
-  try { const r = await api("/api/events"); S.events = r.events || []; S.eventsError = r.error; S.reminderMinutes = r.reminder_minutes; }
+  try { const r = await api("/api/events"); S.events = r.events || []; S.eventsError = r.error; S.reminderMinutes = r.reminder_minutes; S.desktop = r.desktop || {}; }
   catch (e) { /* offline: keep the last list */ }
 }
 function remindKey(e) { return "stellar_rem_" + e.uid + "_" + e.start; }
 function checkReminders() {
   const mins = S.reminderMinutes ?? 5;
-  if (!mins || S.alerting || $("dialog.reminder")) return;
+  if (!mins || S.alerting || $("dialog.reminder") || desktopOn()) return;
   const now = Date.now();
   for (const e of S.events) {
     if (e.all_day) continue;
@@ -322,6 +322,9 @@ function checkReminders() {
     }
   }
 }
+// while the desktop reminder program runs on this computer it shows every reminder (with the star across the whole
+// screen), so the board stays quiet and nothing pops up twice
+const desktopOn = () => !!(S.desktop && S.desktop.running);
 function afterStar(fn) {
   // the star flies first; the window opens as it leaves the screen (dialogs sit above everything else)
   S.alerting = true;
@@ -340,7 +343,7 @@ function meetingWindow(e, minutes) {
   const d = dialog(`<h2>Meeting ${minutes ? `in ${minutes} min` : "now"}</h2>
     <p style="font-size:20px;margin:10px 0 4px"><b>${esc(e.title)}</b></p>
     <p class="muted">${esc(e.start.slice(11, 16))}${e.end ? "–" + esc(e.end.slice(11, 16)) : ""}${e.location ? " · " + esc(e.location) : ""}${e.status === "tentative" ? " · not yet accepted" : ""}</p>
-    <div class="actions"><button class="btn" value="snooze">Remind me in 2 min</button><button class="btn primary" value="ok">OK</button></div>`, {cls: "reminder"});
+    <div class="actions">${e.link ? `<a class="btn primary" href="${esc(e.link)}" target="_blank" rel="noopener">Join</a>` : ""}<button class="btn" value="snooze">Remind me in 2 min</button><button class="btn${e.link ? "" : " primary"}" value="ok">OK</button></div>`, {cls: "reminder"});
   $("form", d).addEventListener("submit", ev => {
     if (ev.submitter && ev.submitter.value === "snooze") {
       try { localStorage.removeItem(remindKey(e)); } catch (x) {}
@@ -364,6 +367,7 @@ function occursOn(r, day) {
   const dayStr = isoDay(day);
   if (r.repeat === "none") return dayStr === r.date;
   if (r.date && dayStr < r.date && r.repeat !== "monthly") return false;   // repeats start on their date, if set
+  if (r.until && dayStr > r.until) return false;
   const wd = (day.getDay() + 6) % 7;
   if (r.repeat === "daily") return true;
   if (r.repeat === "weekdays") return wd < 5;
@@ -395,10 +399,10 @@ function describeRepeat(r) {
   if (r.repeat === "none") return `Once, ${fmtDate(r.date)}`;
   if (r.repeat === "weekly") return "Every " + r.days.map(d => WEEKDAYS[d]).join(", ");
   if (r.repeat === "monthly") return `Monthly on the ${+r.date.slice(8, 10)}${["th", "st", "nd", "rd"][(+r.date.slice(8, 10) % 10 < 4 && Math.floor(+r.date.slice(8, 10) / 10) !== 1) ? +r.date.slice(8, 10) % 10 : 0]}`;
-  return REPEAT_LABEL[r.repeat];
+  return REPEAT_LABEL[r.repeat] + (r.until ? `, until ${fmtDate(r.until)}` : "");
 }
 function checkOwnReminders() {
-  if (S.alerting || $("dialog.reminder")) return;
+  if (S.alerting || $("dialog.reminder") || desktopOn()) return;
   const now = new Date();
   for (const r of S.doc.reminders || []) {
     if (!r.active) continue;
@@ -431,7 +435,9 @@ function ownReminderWindow(r, occ) {
     <p style="font-size:22px;margin:10px 0 4px"><b>${esc(r.title)}</b></p>
     ${r.note ? `<p>${esc(r.note)}</p>` : ""}
     <p class="muted small">${esc(r.time)} · ${esc(describeRepeat(r))}${late > 2 ? ` · due ${late} min ago` : ""}</p>
+    ${r.task && byId("tasks", r.task) ? `<p class="small">Card: <a href="#" id="remCard">${esc(byId("tasks", r.task).title)}</a></p>` : ""}
     <div class="actions"><button class="btn" value="snooze10">Snooze 10 min</button><button class="btn primary" value="ok">OK</button></div>`, {cls: "reminder"});
+  const rc = $("#remCard", d); if (rc) rc.onclick = ev => { ev.preventDefault(); d.close(); taskDialog(byId("tasks", r.task)); };
   $("form", d).addEventListener("submit", ev => {
     if (ev.submitter && ev.submitter.value === "snooze10") {
       const t = new Date(Date.now() + 10 * 60000);
@@ -478,16 +484,20 @@ function viewReminders(main) {
     .sort((a, b) => (a.next ? a.next.getTime() : Infinity) - (b.next ? b.next.getTime() : Infinity) || a.r.title.localeCompare(b.r.title));
   const fmtNext = d => d ? d.toLocaleString(undefined, {weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "—";
   main.innerHTML = `<div class="viewhead"><div><h1>Reminders</h1><p>Your own reminders, once or on a schedule. When one is due, a shooting star crosses the board and a reminder window opens.</p></div>
-    <div class="spacer"></div><button class="btn" id="tryStar">Show the shooting star</button><button class="btn primary" id="addR">+ Reminder</button></div>
-    ${"Notification" in window && Notification.permission !== "granted" ? `<div class="banner"><span>Allow desktop notifications to get reminders even when this tab is behind other windows.</span><button class="btn small" id="allowN">Allow</button></div>` : ""}
+    <div class="spacer"></div><button class="btn" id="tryStar">${desktopOn() ? "Test on the desktop" : "Show the shooting star"}</button><button class="btn primary" id="addR">+ Reminder</button></div>
+    ${desktopOn() ? `<div class="banner ok"><span><b>Desktop reminders are running</b> on this computer${S.desktop.outlook ? ", reading Outlook" : ""}. They show every reminder and meeting, with the star across the whole screen, even when this window is closed.</span></div>`
+      : `<div class="banner"><span>Reminders show while this board is open in a browser tab. For reminders on top of every window, even with the board closed, and for Outlook meetings, run the desktop reminder program (Windows: <b>Install Stellar PM.bat</b>; see the README).</span></div>`}
+    ${!desktopOn() && "Notification" in window && Notification.permission !== "granted" ? `<div class="banner"><span>Allow desktop notifications to get reminders even when this tab is behind other windows.</span><button class="btn small" id="allowN">Allow</button></div>` : ""}
     ${list.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Reminder</th><th>Time</th><th>Repeats</th><th>Next</th><th>On</th></tr></thead><tbody>
       ${list.map(({r, next}) => `<tr class="click" data-id="${r.id}"${r.active ? "" : ' style="opacity:.5"'}><td><b>${esc(r.title)}</b>${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
-        <td>${esc(r.time)}</td><td>${esc(describeRepeat(r))}</td><td>${esc(fmtNext(next))}</td>
+        <td>${esc(r.time)}</td><td>${esc(describeRepeat(r))}${r.task && byId("tasks", r.task) ? `<div class="small muted">Card: ${esc(byId("tasks", r.task).title)}</div>` : ""}</td><td>${esc(fmtNext(next))}</td>
         <td><input type="checkbox" data-toggle="${r.id}"${r.active ? " checked" : ""} aria-label="Reminder on"></td></tr>`).join("")}</tbody></table></div>`
     : `<div class="panel empty">No reminders yet. Add one for anything you mustn't forget, like a weekly timesheet, a daily stand-up or a one-off call.</div>`}
     <p class="small muted" style="margin-top:10px">Reminders pop up while the board is open in a browser tab. A one-off reminder that came due while the board was closed shows when you next open it (up to 12 hours late).</p>`;
   $("#addR").onclick = () => reminderDialog({});
-  $("#tryStar").onclick = shootingStar;
+  $("#tryStar").onclick = () => desktopOn()
+    ? api("/api/reminders/test", {method: "POST", body: {}}).then(() => toast("Watch your screen: a test reminder comes within 5 seconds"), e => toast(e.message, true))
+    : shootingStar();
   if ($("#allowN")) $("#allowN").onclick = () => Notification.requestPermission().then(() => render());
   $$("tr[data-id]", main).forEach(tr => tr.onclick = e => { if (!e.target.matches("[data-toggle]")) reminderDialog(byId("reminders", tr.dataset.id)); });
   $$("[data-toggle]", main).forEach(cb => cb.onchange = () => { const r = byId("reminders", cb.dataset.toggle); act(() => api("/api/items/reminders", {method: "POST", body: {item: {...r, active: cb.checked}}})); });
@@ -500,14 +510,17 @@ function reminderDialog(r) {
     <div class="grid3"><div><label class="f">Time</label><input type="time" name="time" required value="${esc(r.time || `${String(now.getHours()).padStart(2, "0")}:00`)}"></div>
       <div><label class="f">Repeat</label><select name="repeat">${opts(Object.entries(REPEAT_LABEL), r.repeat || "none")}</select></div>
       <div id="rdate"><label class="f" id="rdateLabel">Date</label><input type="date" name="date" value="${esc(r.date || S.today)}"></div></div>
+    <div id="runtil"><label class="f">Until <small>(optional last day)</small></label><input type="date" name="until" value="${esc(r.until || "")}"></div>
     <div id="rdays"><label class="f">On these days</label><div class="toggles">${WEEKDAYS.map((w, i) => `<label><input type="checkbox" name="days" value="${i}"${(r.days || []).includes(i) ? " checked" : ""}> ${w}</label>`).join("")}</div></div>
     <label class="f">Note <small>(optional)</small></label><input name="note" value="${esc(r.note || "")}">
+    ${mod("tasks") ? `<label class="f">Link to a card <small>(the reminder gets an Open card button)</small></label><select name="task">${opts(S.doc.tasks.filter(t => t.column !== "done" || t.id === r.task).map(t => [t.id, t.title]), r.task, "—")}</select>` : ""}
     <label class="toggles" style="margin-top:12px"><label><input type="checkbox" name="active"${r.active === false ? "" : " checked"}> Reminder on</label></label>
     <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button>`}
       <button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div>`);
   const f = $("form", d);
   const sync = () => { const rep = f.repeat.value;
     $("#rdays", d).hidden = rep !== "weekly";
+    $("#runtil", d).hidden = rep === "none";
     $("#rdateLabel", d).textContent = rep === "none" ? "Date" : rep === "monthly" ? "First date (repeats on this day each month)" : "Starting";
   };
   f.repeat.onchange = sync; sync();
@@ -517,9 +530,10 @@ function reminderDialog(r) {
     if (v !== "save") return;
     const fd = new FormData(f);
     const item = {...r, title: fd.get("title"), time: fd.get("time"), repeat: fd.get("repeat"), date: fd.get("date") || "",
-                  days: picked(f, "days").map(Number), note: fd.get("note"), active: !!fd.get("active")};
+                  days: picked(f, "days").map(Number), note: fd.get("note"), active: !!fd.get("active"),
+                  until: fd.get("repeat") === "none" ? "" : (fd.get("until") || ""), task: fd.get("task") || ""};
     // a changed schedule should fire again even if an older time already fired
-    if (!isNew && (item.time !== r.time || item.date !== r.date || item.repeat !== r.repeat)) item.last_fired = "";
+    if (!isNew && (item.time !== r.time || item.date !== r.date || item.repeat !== r.repeat || item.until !== (r.until || ""))) item.last_fired = "";
     act(() => api("/api/items/reminders", {method: "POST", body: {item}}), "Saved");
   });
 }
@@ -1115,6 +1129,16 @@ async function boot() {
   const want = location.hash.slice(1);
   S.view = !S.doc.settings.setup_done ? "setup" : (VIEWS.some(([v]) => v === want) ? want : "today");
   render();
+  // #task/<id> opens that card (used by "Open card" on the desktop reminders)
+  // #task/<id>, #activity/<id> and #thread/<id> open that item (used by the desktop reminders and the constellation)
+  const dm = want.match(/^(task|activity|thread)\/([\w-]+)$/);
+  if (dm) {
+    const kind = dm[1] === "task" ? "tasks" : "activities", item = byId(kind, dm[2]);
+    if (item) {
+      S.view = dm[1] === "task" ? "today" : "activities"; history.replaceState(null, "", "#" + S.view); render();
+      if (dm[1] === "task") taskDialog(item); else if (dm[1] === "activity") activityDialog(item); else threadDialog(item);
+    }
+  }
   await loadEvents();
   if (S.view === "today") render();
   setInterval(() => { if (!S.snoozeUntil || Date.now() > S.snoozeUntil) checkReminders(); checkOwnReminders(); }, 15000);

@@ -72,7 +72,8 @@ Import it, then open **Activities → (an activity) → Thread**. If a thread mi
 
 ## 5. Reminders and the daily routine
 
-- **Reminders:** add your own, once or repeating daily, on weekdays, weekly or monthly, at a set time. A shooting star crosses the board and a reminder window opens. Meetings from your calendar link, mail invitations and meeting cards get the same alert a few minutes beforehand (**Setup → 6**). Keep the board open in a tab, and allow desktop notifications.
+- **Reminders:** add your own, once or repeating daily, on weekdays, weekly or monthly, at a set time, optionally until a date and linked to a card. On Windows, run **Install Stellar PM.bat** so the desktop reminders run from sign-in. The shooting star then crosses your whole screen, and meetings from Outlook, your Google or other calendar link and mail invitations get a reminder window with a Join button. Without it, keep the board open in a tab.
+- **Constellation:** open **✦ Constellation** on the board to check the set-up as a whole. People with no links, folders under the wrong topic or activities without a milestone stand out at once.
 - **Each day:** plan on the **To-do** board (drag cards; the order is the order you work in), and move Tomorrow into Today when the board asks.
 - **Each week:** press **Read mail** and **Rescan**, add new people from **Contacts → From mail**, and check the threads of the active activities.
 

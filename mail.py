@@ -141,6 +141,7 @@ def fetch_eml(cfg):
     # .mbox archives, e.g. from Google Takeout or Thunderbird; only recent messages are kept
     since = (dt.datetime.now() - dt.timedelta(days=int(cfg.get("days") or 60))).isoformat(sep=" ")
     for path in sorted(glob.glob(os.path.join(folder, "**", "*.mbox"), recursive=True)):
+        box = None
         try:
             box = mailbox.mbox(path, factory=lambda f: email.message_from_binary_file(f, policy=email.policy.default), create=False)
             for i, msg in enumerate(box):
@@ -152,6 +153,9 @@ def fetch_eml(cfg):
                 messages.append(m)
         except (OSError, mailbox.Error):
             continue
+        finally:
+            if box is not None:
+                box.close()
     if not messages:
         raise ValueError("No .eml or .mbox files with recent mail were found in that folder.")
     return messages[-MAX_MESSAGES * 4:], events

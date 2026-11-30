@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Stellar PM · Constellation</title>
+<link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" type="image/png" href="/stellar-32.png"><link rel="apple-touch-icon" href="/stellar-192.png"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#050a13">
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/constellation.css">
+</head>
+<body class="hud">
+<canvas id="sky"></canvas>
+
+<header id="top">
+  <div class="brand">STELLAR PM<span>·</span>CONSTELLATION<small id="sub">project map</small></div>
+  <nav class="hudtabs">
+    <a href="/" class="htab">Board</a>
+    <a href="/constellation.html" class="htab on">Constellation</a>
+  </nav>
+  <div class="searchbox">
+    <input id="q" type="search" placeholder="Search topics, milestones, activities, people, tasks, folders, files…" autocomplete="off" spellcheck="false">
+    <div id="qres"></div>
+  </div>
+  <div class="kpis">
+    <span class="kpi"><b id="kOverall">–</b>progress</span>
+    <span class="kpi"><b id="kActs" class="c-cyan">–</b>activities</span>
+    <span class="kpi"><b id="kTasks" class="c-amber">–</b>open tasks</span>
+  </div>
+  <a class="hbtn ghost" href="#" id="bOut" title="Sign out">Sign out</a>
+</header>
+
+<aside id="layers">
+  <div class="lh">Layers <button id="lCollapse" title="Hide">‹</button></div>
+  <div id="layerList"></div>
+  <div class="lsub">Folder depth <b id="depthV"></b></div>
+  <input type="range" id="depth" min="1" max="10" step="1">
+  <div class="lsub">Milestones</div>
+  <div id="pchips"></div>
+  <div class="lsub">View</div>
+  <label class="lt"><input type="checkbox" id="autoRot"> Rotate slowly</label>
+  <div class="lrow"><button class="hbtn small" id="bFit">Fit all</button><button class="hbtn small" id="bTop">Top view</button><button class="hbtn small" id="bReset">Reset</button></div>
+  <div class="lfoot" id="srcInfo"></div>
+</aside>
+<button id="lOpen" title="Layers">☰</button>
+
+<div id="legend">
+  <span><i class="lg-topic"></i>topic</span><span><i class="lg-ms"></i>milestone</span>
+  <span><i class="lg-folder"></i>folder (colour = topic)</span><span><i class="lg-file"></i>file (brighter = larger)</span>
+  <span><i class="lg-person"></i>person</span><span><i class="lg-act"></i>activity</span><span><i class="lg-task"></i>task</span>
+  <div class="hint">Drag to rotate · right-drag or two fingers to move · scroll or pinch to zoom · tap to select · double-tap a folder or file to open it</div>
+</div>
+
+<div id="tip"></div>
+<aside id="panel"><button class="pclose" id="pClose" aria-label="Close">✕</button><div id="pbody"></div></aside>
+<div id="toast"></div>
+<div id="loading"><div class="ring"></div><div id="loadMsg">Charting the constellation…</div></div>
+
+<script src="/constellation.js"></script>
+</body>
+</html>

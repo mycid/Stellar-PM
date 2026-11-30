@@ -32,6 +32,17 @@ WINDOWS_ZONES = {
     "SE Asia Standard Time": "Asia/Bangkok", "Arabian Standard Time": "Asia/Dubai", "UTC": "UTC",
 }
 DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+LINK_RX = re.compile(r"https://(?:teams\.microsoft\.com/l/meetup-join/|teams\.live\.com/meet/|[a-z0-9.-]*zoom\.us/[jw]/"
+                     r"|meet\.google\.com/|[a-z0-9.-]*webex\.com/)[^\s\"<>\\]+", re.I)
+
+
+def meeting_link(*texts):
+    """First Teams / Zoom / Google Meet / Webex link in the given texts ('' if none)."""
+    for t in texts:
+        m = LINK_RX.search(t or "")
+        if m:
+            return m.group(0).rstrip(">).,;")
+    return ""
 HORIZON_DAYS = 35
 
 
@@ -142,6 +153,10 @@ def parse_ics(text, now=None):
                 cur["title"] = _unescape(value)
             elif name == "LOCATION":
                 cur["location"] = _unescape(value)
+            elif name in ("DESCRIPTION", "URL", "X-GOOGLE-CONFERENCE"):
+                cur["text"] = cur.get("text", "") + " " + value.replace("\\n", " ")
+            elif name == "ORGANIZER":
+                cur["organizer"] = params.get("CN", "").strip('"') or value.replace("mailto:", "")
             elif name == "UID":
                 cur["uid"] = value.strip()
             elif name == "STATUS":
@@ -176,7 +191,8 @@ def _finish(ev, now):
         out.append({"uid": ev.get("uid", "") + ("" if not ev.get("rrule") else "@" + _iso(s)),
                     "title": ev.get("title") or "(no title)", "start": _iso(s), "end": _iso(s + length),
                     "location": ev.get("location", ""), "all_day": ev.get("all_day", False),
-                    "status": ev.get("status", "")})
+                    "status": ev.get("status", ""), "organizer": ev.get("organizer", ""),
+                    "link": meeting_link(ev.get("location"), ev.get("text"))})
     return out
 
 

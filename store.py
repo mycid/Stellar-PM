@@ -205,7 +205,11 @@ def clean_item(kind, item, settings):
         days = sorted({int(d) for d in (item.get("days") or []) if str(d).isdigit() and 0 <= int(d) <= 6})
         if repeat == "weekly" and not days:
             raise StoreError("Choose at least one weekday.")
+        until = _date(item.get("until"))
+        if until and repeat != "none" and date and until < date:
+            raise StoreError("'Until' is before the first day.")
         out.update(title=title, note=_s(item.get("note"), 1000), time=time_, date=date, repeat=repeat, days=days,
+                   until=until if repeat != "none" else "", task=_s(item.get("task"), 40),
                    active=item.get("active", True) is not False, last_fired=_s(item.get("last_fired"), 20))
     elif kind == "links":
         a, b = _s(item.get("from"), 40), _s(item.get("to"), 40)

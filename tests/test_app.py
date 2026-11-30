@@ -307,6 +307,52 @@ class NewFeatures(Base):
         self.assertEqual(code, 404)
 
 
+class DesktopAndOpen(Base):
+    def test_events_desktop_status_and_test_queue(self):
+        _, ev = self.call("/api/events")
+        self.assertFalse(ev["desktop"]["running"])
+        import reminders as rm
+        rm.heartbeat(os.path.join(self.tmp, "data"), {"outlook": False})
+        _, ev = self.call("/api/events")
+        self.assertTrue(ev["desktop"]["running"])
+        code, r = self.call("/api/reminders/test", {"id": ""})
+        self.assertEqual((code, r["desktop"]["running"]), (200, True))
+        self.assertEqual(rm.read_queue(os.path.join(self.tmp, "data"))["seq"], 1)
+
+    def test_reminder_until_and_task(self):
+        _, t = self.call("/api/items/tasks", {"item": {"title": "Send report"}})
+        code, r = self.call("/api/items/reminders", {"item": {"title": "Report", "time": "09:00", "repeat": "daily",
+                                                             "date": "2026-12-01", "until": "2026-12-31", "task": t["item"]["id"]}})
+        self.assertEqual((code, r["item"]["until"], r["item"]["task"]), (200, "2026-12-31", t["item"]["id"]))
+        code, _ = self.call("/api/items/reminders", {"item": {"title": "x", "time": "09:00", "repeat": "daily",
+                                                             "date": "2026-12-10", "until": "2026-12-01"}})
+        self.assertEqual(code, 409)
+        _, r = self.call("/api/items/reminders", {"item": {"title": "Once", "time": "09:00", "repeat": "none",
+                                                          "date": "2026-12-10", "until": "2026-12-31"}})
+        self.assertEqual(r["item"]["until"], "")
+
+    def test_open_stays_inside_working_folder(self):
+        work = Path(self.tmp) / "work"
+        (work / "A").mkdir(parents=True)
+        (work / "A" / "x.txt").write_text("x")
+        (Path(self.tmp) / "secret.txt").write_text("no")
+        self.call("/api/settings", {"workdir": {"primary": str(work)}})
+        self.call("/api/scan", {})
+        os.environ["STELLAR_NO_OPEN"] = "1"
+        code, r = self.call("/api/open", {"path": "A/x.txt"})
+        self.assertEqual((code, r["path"]), (200, str((work / "A" / "x.txt").resolve())))
+        for bad in ("../secret.txt", "A/../../secret.txt"):
+            code, _ = self.call("/api/open", {"path": bad})
+            self.assertIn(code, (403, 404), bad)
+        code, _ = self.call("/api/open", {"path": "A/missing.txt"})
+        self.assertEqual(code, 404)
+
+    def test_constellation_page_served(self):
+        for path in ("/constellation.html", "/constellation.js", "/constellation.css", "/theme.css"):
+            code, raw = self.call(path)
+            self.assertEqual(code, 200, path)
+
+
 class SharedMode(Base):
     password = "correct horse battery"
 
@@ -321,6 +367,11 @@ class SharedMode(Base):
         self.assertEqual(code, 200)
         code, h = self.call("/api/history")
         self.assertEqual(h["history"][0]["by"], "Trevor")
+
+    def test_open_refused_when_shared(self):
+        self.call("/api/login", {"username": "stellar", "password": self.password, "name": "T"})
+        code, r = self.call("/api/open", {"path": "x"})
+        self.assertEqual(code, 403)
 
     def test_refuses_network_without_password(self):
         os.environ.pop("STELLAR_PASSWORD_HASH", None)

@@ -30,6 +30,8 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -43,6 +45,7 @@ import filemap as fm
 import importer as im
 import mail as ml
 import network as nw
+import reminders as rm
 import store as st
 import threads as th
 import xlsx_export as xe
@@ -123,7 +126,35 @@ def events(force=False):
             board.append({"uid": "task:" + t["id"], "title": t["title"], "start": f"{t['date']} {t['time']}:00",
                           "end": f"{t['date']} {t.get('end_time') or t['time']}:00", "location": "", "source": "board"})
     return {"events": cf.upcoming(cf.dedupe(found + board), 1, 31), "error": c["error"],
-            "reminder_minutes": s.doc["settings"].get("reminder_minutes", 5)}
+            "reminder_minutes": s.doc["settings"].get("reminder_minutes", 5),
+            "desktop": rm.desktop_status(s.dir)}
+
+
+def open_in_os(rel, reveal=False):
+    """Open a file or folder of the working folder with the computer's own program (local mode only)."""
+    if not APP["local"]:
+        raise PermissionError("Files open only when Stellar PM runs on your own computer (local mode).")
+    root = APP["store"].filemap().get("root") or fm.choose_root(APP["store"].doc["settings"]["workdir"])[0]
+    if not root or not os.path.isdir(root):
+        raise FileNotFoundError("The working folder cannot be reached right now.")
+    base = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(base, *[x for x in str(rel or "").replace("\\", "/").split("/") if x not in ("", ".", "..")]))
+    if full != base and not full.startswith(base + os.sep):
+        raise PermissionError("That path is outside the working folder.")
+    if not os.path.exists(full):
+        raise FileNotFoundError("Not found (moved or renamed?). Rescan the folder on the board.")
+    if os.environ.get("STELLAR_NO_OPEN"):
+        return full
+    if sys.platform.startswith("win"):
+        if reveal and os.path.isfile(full):
+            subprocess.Popen(["explorer", "/select,", full])
+        else:
+            os.startfile(full)  # noqa: S606 - File Explorer / the file's own program
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", full] if reveal else ["open", full])
+    else:
+        subprocess.Popen(["xdg-open", os.path.dirname(full) if reveal else full])
+    return full
 
 
 def mail_hints(mail):
@@ -393,6 +424,19 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     JOBS_LOCK.release()
                 return self._json(200, {"ok": True, **state(user)})
+            if p == "/api/open":
+                body = self._jbody()
+                try:
+                    full = open_in_os(body.get("path"), bool(body.get("reveal")))
+                except PermissionError as ex:
+                    return self._json(403, {"error": str(ex)})
+                except FileNotFoundError as ex:
+                    return self._json(404, {"error": str(ex)})
+                return self._json(200, {"ok": True, "path": full})
+            if p == "/api/reminders/test":
+                rid = str(self._jbody().get("id") or "")
+                rm.queue_test(s.dir, rid)
+                return self._json(200, {"ok": True, "desktop": rm.desktop_status(s.dir)})
             if p == "/api/calendar/refresh":
                 return self._json(200, events(force=True))
             if p == "/api/contacts/import-csv":
@@ -450,6 +494,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # ------------------------------------------------------------------ main
+def start_in_thread(port=8765, host="127.0.0.1", data_dir=None):
+    """Used by the desktop launcher (stellar_pm.pyw): serve in a background thread, return the URL."""
+    init_app(host, data_dir)
+    srv = ThreadingHTTPServer((host, port), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://{host}:{srv.server_address[1]}/"
+
+
 def set_password():
     pw = getpass.getpass("New board password (12+ characters): ")
     if len(pw) < 12 or pw != getpass.getpass("Again: "):

@@ -1,0 +1,10 @@
+/* Stellar PM HUD theme: shared by the constellation. Fonts are ones the computer already has (no downloads). */
+:root{
+  --h-bg:#050a13; --h-bg2:#0a1322; --h-panel:rgba(10,20,36,.94); --h-panel2:#0d1a2d; --h-line:rgba(120,180,255,.16);
+  --h-line2:rgba(120,180,255,.28); --h-text:#dbe7f7; --h-mute:#8aa0bd; --h-dim:#5b6f8a;
+  --h-cyan:#4fd1ff; --h-green:#5cf2a5; --h-amber:#ffb547; --h-red:#ff6b6b; --h-violet:#e879f9; --h-coral:#ff7a59; --h-peri:#a5b4fc;
+  --h-head:"Bahnschrift","DIN Alternate","Segoe UI Semibold","Arial Narrow",system-ui,sans-serif;
+  --h-body:"Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  --h-mono:"Cascadia Mono","Consolas","SFMono-Regular",Menlo,monospace;
+}
+.c-cyan{color:var(--h-cyan)!important} .c-amber{color:var(--h-amber)!important} .c-green{color:var(--h-green)!important}

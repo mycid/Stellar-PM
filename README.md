@@ -2,9 +2,10 @@
 
 A small, self-hosted project-management board for one project team. It's built around a simple daily workflow:
 
-- **Reminders.** Your own reminders, once or repeating (daily, weekdays, weekly or monthly) at a set time. When one is due, a shooting star crosses the board and a reminder window opens.
+- **Reminders that are hard to miss.** Your own reminders, once or repeating (daily, weekdays, weekly on chosen days, or monthly, optionally until a date and linked to a card). When one is due, a shooting star crosses your **whole screen** and the reminder card opens where it lands, with Done, Snooze and Open card. A reminder missed while the computer was off opens when it wakes.
 - **To-do board.** Today / Tomorrow / Later columns. Drag cards to plan the day and set high, medium or low priority with one click. A month calendar shows scheduled cards, meetings and milestones.
-- **Meeting reminders.** A window pops up a few minutes before every meeting, including invitations you haven't answered yet. Meetings come from your calendar link, invitations in your mail, or cards marked *Meeting*.
+- **Meeting reminders for Outlook and Google.** A window opens on top of everything a few minutes before every meeting, with a **Join** button for Teams, Zoom, Google Meet and Webex links, and a second one at the start time if you snoozed. It includes invitations you haven't answered yet. Meetings come from **Outlook** (classic, on Windows), your **Google Calendar** or other calendar link, invitations in your mail, and cards marked *Meeting*.
+- **Constellation.** The whole project as a rotating 3D map. Topics circle the project. Milestones form the outer ring in date order, each with a progress ring. Activities sit between their milestone and topic, with their people above and open tasks below. Your folders float near their topics, with every file as a star. Search, filter by layer or milestone, tap anything for its details, and double-tap a file to open it.
 - **Contacts (CRM).** You choose which fields to track. Fill them in by hand, import a CSV, add people found in your mail, or let Claude suggest values that you review before saving.
 - **Network.** Shows who works on what, who writes to whom and which topics connect them, with key connectors and people who aren't linked to anything yet.
 - **File map.** Scans the project's working folder and tags each file with topics and the people it mentions. If the main folder (e.g. a network drive) can't be reached, it falls back to a mirror copy.
@@ -26,9 +27,30 @@ cd stellar-pm
 python stellar_server.py
 ```
 
-The board opens at <http://127.0.0.1:8765/>. On Windows you can double-click **Start Stellar PM.bat** instead. In this local mode there's no sign-in, and only your own computer can reach the board. On the first visit, the Setup page walks you through the project name, working folder, topics, contact fields, email and reminders.
+The board opens at <http://127.0.0.1:8765/>. In this local mode there's no sign-in, and only your own computer can reach the board. On the first visit, the Setup page walks you through the project name, working folder, topics, contact fields, email and reminders.
 
 Data is kept in `data/` next to the program (`project.json`, plus the file map, mail index and snapshots). This folder is never committed to Git.
+
+### On Windows: install it like a program (recommended)
+
+Double-click **Install Stellar PM.bat** (no admin rights needed). It:
+- installs Python 3.12 for your user if you don't have Python 3.10+,
+- copies Stellar PM to `Documents\Stellar PM`; your `data` folder there is never overwritten when you update,
+- puts a **Stellar PM** shortcut on the desktop and in the Start menu. It opens the board in its own window, with no console, and stops when you close the window,
+- starts the **desktop reminders** now and at every sign-in (see below).
+
+To update, download the new version and run the installer again. **Start Stellar PM.bat** runs it without installing.
+
+### Desktop reminders
+
+`stellar_reminders.pyw` runs quietly in the background and shows every reminder **on top of all windows**, even when the board is closed:
+- your own reminders, with the shooting star across the whole screen (a transparent layer that clicks pass through),
+- meetings from Outlook (classic) via `outlook_upcoming.ps1`, including unanswered invitations. It only reads Outlook and never starts, sends, accepts or declines anything,
+- meetings from your calendar link (Google Calendar: *Settings → Integrate calendar → Secret address in iCal format*; Outlook.com: *Publish a calendar*), mail invitations and Meeting cards.
+
+While it runs, the board in the browser leaves reminders to it, so nothing pops up twice. The Reminders tab shows whether it's running, and **Test on the desktop** sends a test reminder. Optional settings go in `data/desktop_settings.json`: `lead_minutes`, `snooze_minutes`, `user_snooze_minutes`, `missed_grace_hours` (12), `shooting_star`, `star_for_meetings`, `star_seconds`, `skip_subject_regex`, `outlook`, `sound`, `enabled`. The log is `data/reminders.log`. To stop it, delete "Stellar PM reminders" from your Startup folder (Win+R, `shell:startup`). On macOS and Linux it runs with `python stellar_reminders.pyw`; everything works except reading Outlook.
+
+Without the desktop program, the board shows the same reminders inside its browser tab, with the star crossing the board.
 
 ## Deploy to Render (auto-deploy from GitHub)
 
@@ -45,7 +67,7 @@ Every push to `main` now redeploys automatically. Without a password hash, the s
 
 **Storage on Render.** On the free plan, the disk is wiped whenever the service restarts or redeploys, and free services also sleep when idle. Use **Setup → Data → Download backup** regularly and **Load backup…** after a redeploy. For data that persists, use a paid instance, attach a disk (for example at `/var/data`) and set `STELLAR_DATA_DIR=/var/data`. Run one instance only.
 
-**What works where.** A hosted board can only scan folders that exist on that server, and it can't use the Outlook desktop app. Hosted, use IMAP or a calendar link. For the file map and Outlook, run Stellar PM on your own PC.
+**What works where.** A hosted board can only scan folders that exist on that server, and it can't use the Outlook desktop app or open your files. Desktop reminders run on your own PC: point them at a local copy of the board. Hosted, use IMAP or a calendar link. For the file map and Outlook, run Stellar PM on your own PC.
 
 ## Email and calendar
 
@@ -100,6 +122,11 @@ python -m unittest discover -s tests -v
 | `claude_assist.py` | Prompt building, reply parsing and optional API call |
 | `importer.py` | Merges a setup file (topics, contacts, milestones, activities, tasks, reminders) by name |
 | `threads.py` | Activity threads: matching mail conversations, files and tasks |
+| `reminders.py` | Reminder schedules, shared by the board and the desktop program |
+| `stellar_reminders.pyw`, `outlook_upcoming.ps1` | Desktop reminders: shooting star, own reminders, Outlook / calendar-link / invitation meetings |
+| `stellar_pm.pyw`, `stellar_pm.ico` | The desktop app window the shortcut opens |
+| `Install Stellar PM.bat`, `Install-StellarPM.ps1` | Windows install and update |
+| `web/constellation.*`, `web/theme.css` | The 3D constellation view |
 | `web/` | The board: `index.html`, `app.js`, `style.css` |
 
 ## Security notes
