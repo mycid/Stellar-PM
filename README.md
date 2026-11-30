@@ -108,4 +108,6 @@ python -m unittest discover -s tests -v
 - Sessions end when the server restarts.
 - For sensitive data, put the board behind your organisation's single sign-on or VPN.
 
-MIT licensed.
+## Licence
+
+Stellar PM is free for **noncommercial use** under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). This covers personal use, research, education, charities and public bodies. Commercial use, including offering it as a paid or hosted service, needs written permission from the copyright holder.
