@@ -2,16 +2,19 @@
 
 A small, self-hosted project-management board for one project team. It's built around a simple daily workflow:
 
+- **Reminders.** Your own reminders, once or repeating (daily, weekdays, weekly or monthly) at a set time. When one is due, a shooting star crosses the board and a reminder window opens.
 - **To-do board.** Today / Tomorrow / Later columns. Drag cards to plan the day and set high, medium or low priority with one click. A month calendar shows scheduled cards, meetings and milestones.
 - **Meeting reminders.** A window pops up a few minutes before every meeting, including invitations you haven't answered yet. Meetings come from your calendar link, invitations in your mail, or cards marked *Meeting*.
 - **Contacts (CRM).** You choose which fields to track. Fill them in by hand, import a CSV, add people found in your mail, or let Claude suggest values that you review before saving.
 - **Network.** Shows who works on what, who writes to whom and which topics connect them, with key connectors and people who aren't linked to anything yet.
 - **File map.** Scans the project's working folder and tags each file with topics and the people it mentions. If the main folder (e.g. a network drive) can't be reached, it falls back to a mirror copy.
 - **Topics and keywords.** One list of topics, each with keywords, tags files, mail and people across the board.
-- **Milestones and activities** (optional). Dates, owners, people, dependencies and a timeline.
+- **Milestones and activities** (optional). Dates, owners, people, dependencies and a timeline. Each activity has a **thread** that gathers the mail conversations, files and tasks that belong to it, matched by keywords, people and topics.
 - **Excel export, backups and change history.** You can go back to any of the last 60 changes.
 
 It uses only Python's standard library: no `pip install`, no database and no build step.
+
+**Starting on a project that already has mail and documents?** Follow [SETUP_WITH_CLAUDE.md](SETUP_WITH_CLAUDE.md). Claude sorts your contacts, topics, document library and activities into a setup file that you import in one go.
 
 ## Run it on your own computer
 
@@ -50,12 +53,12 @@ Every push to `main` now redeploys automatically. Without a password hash, the s
 |---|---|---|
 | IMAP | anywhere | Server, port and user name under Setup. Put the password (use an app password) in the `STELLAR_IMAP_PASSWORD` environment variable; it is never stored in the project. |
 | Outlook desktop | your own Windows PC | `pip install pywin32`. Reads the Inbox, Sent Items and Calendar, including invitations you haven't answered yet. |
-| .eml folder | anywhere | Point to a folder of saved messages. |
+| .eml / .mbox folder | anywhere | Point to a folder of saved messages or `.mbox` archives (e.g. a Google Takeout export). |
 | Calendar link (ICS) | anywhere | Outlook: *Settings → Calendar → Shared calendars → Publish a calendar*. Google: *Settings → Integrate calendar → Secret address in iCal format*. |
 
 Only headers are kept: sender, recipients, date and subject. Meeting invitations are parsed for reminders. Message bodies are not stored.
 
-Reminders appear while the board is open in a browser tab. Click **Allow desktop notifications** under Setup to get them even when the tab is in the background.
+Meeting reminders and your own reminders appear while the board is open in a browser tab. Click **Allow desktop notifications** under Setup to get them even when the tab is in the background.
 
 ## Filling in contacts with Claude
 
@@ -95,6 +98,8 @@ python -m unittest discover -s tests -v
 | `network.py` | Graph, betweenness centrality and clusters |
 | `xlsx_export.py` | Excel export with no dependencies |
 | `claude_assist.py` | Prompt building, reply parsing and optional API call |
+| `importer.py` | Merges a setup file (topics, contacts, milestones, activities, tasks, reminders) by name |
+| `threads.py` | Activity threads: matching mail conversations, files and tasks |
 | `web/` | The board: `index.html`, `app.js`, `style.css` |
 
 ## Security notes

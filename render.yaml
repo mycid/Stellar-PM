@@ -5,7 +5,7 @@ services:
     name: stellar-pm
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements.txt && python -m py_compile stellar_server.py store.py auth.py filemap.py mail.py calendar_feed.py network.py xlsx_export.py claude_assist.py
+    buildCommand: pip install -r requirements.txt && python -m py_compile stellar_server.py store.py auth.py filemap.py mail.py calendar_feed.py network.py xlsx_export.py claude_assist.py importer.py threads.py
     startCommand: python stellar_server.py --host 0.0.0.0 --no-browser
     healthCheckPath: /health
     autoDeploy: true

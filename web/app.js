@@ -80,7 +80,7 @@ const contactOpts = () => S.doc.contacts.slice().sort((a, b) => a.name.localeCom
 
 // ------------------------------------------------------------------ shell
 const VIEWS = [
-  ["today", "To-do", "tasks"], ["contacts", "Contacts", "contacts"], ["network", "Network", "network"],
+  ["today", "To-do", "tasks"], ["reminders", "Reminders", "tasks"], ["contacts", "Contacts", "contacts"], ["network", "Network", "network"],
   ["files", "Files", "files"], ["milestones", "Milestones", "milestones"], ["activities", "Activities", "activities"],
   ["setup", "Setup", null],
 ];
@@ -95,7 +95,7 @@ function render() {
   $("#who").textContent = S.features.local ? "Local mode" : (S.user ? `Signed in as ${S.user}` : "");
   $("#logout").hidden = !!S.features.local;
   const main = $("#main");
-  const fn = {today: viewToday, contacts: viewContacts, network: viewNetwork, files: viewFiles,
+  const fn = {today: viewToday, reminders: viewReminders, contacts: viewContacts, network: viewNetwork, files: viewFiles,
               milestones: viewMilestones, activities: viewActivities, setup: viewSetup}[S.view];
   main.innerHTML = "";
   fn(main);
@@ -117,7 +117,7 @@ function viewToday(main) {
       <div class="spacer"></div>
       <div class="chips"><button class="chip" data-mode="board" aria-pressed="${S.todayMode === "board"}">Board</button>
       <button class="chip" data-mode="calendar" aria-pressed="${S.todayMode === "calendar"}">Calendar</button></div>
-      <button class="btn" id="newTask">+ Task</button><button class="btn" id="newMeeting">+ Meeting</button></div>
+      <button class="btn" id="newTask">+ Task</button><button class="btn" id="newMeeting">+ Meeting</button><button class="btn" id="newRem">+ Reminder</button></div>
     ${lastStart !== S.today && tomorrowCount ? `<div class="banner"><span>New day. Move the ${tomorrowCount} card${tomorrowCount > 1 ? "s" : ""} in <b>Tomorrow</b> to <b>Today</b>?</span>
       <button class="btn small primary" id="startDay">Move to Today</button><button class="btn small ghost" id="skipDay">Not now</button></div>` : ""}
     ${S.eventsError ? `<div class="banner err">${esc(S.eventsError)}</div>` : ""}
@@ -126,6 +126,7 @@ function viewToday(main) {
   $$(".chip[data-mode]", main).forEach(b => b.onclick = () => { S.todayMode = b.dataset.mode; render(); });
   $("#newTask").onclick = () => taskDialog({column: "today"});
   $("#newMeeting").onclick = () => taskDialog({column: "today", kind: "meeting", date: S.today});
+  $("#newRem").onclick = () => reminderDialog({});
   const sd = $("#startDay");
   if (sd) sd.onclick = () => act(async () => {
     const moved = tasks.filter(t => t.column === "tomorrow").sort((a, b) => a.order - b.order);
@@ -306,7 +307,7 @@ async function loadEvents() {
 function remindKey(e) { return "stellar_rem_" + e.uid + "_" + e.start; }
 function checkReminders() {
   const mins = S.reminderMinutes ?? 5;
-  if (!mins || $("dialog.reminder")) return;
+  if (!mins || S.alerting || $("dialog.reminder")) return;
   const now = Date.now();
   for (const e of S.events) {
     if (e.all_day) continue;
@@ -321,9 +322,18 @@ function checkReminders() {
     }
   }
 }
+function afterStar(fn) {
+  // the star flies first; the window opens as it leaves the screen (dialogs sit above everything else)
+  S.alerting = true;
+  shootingStar();
+  setTimeout(() => { S.alerting = false; fn(); }, 1700);
+}
 function showReminder(e, minutes) {
   try { localStorage.setItem(remindKey(e), "1"); } catch (x) {}
   beep();
+  afterStar(() => meetingWindow(e, minutes));
+}
+function meetingWindow(e, minutes) {
   if ("Notification" in window && Notification.permission === "granted") {
     try { new Notification(`${e.title}`, {body: minutes ? `Starts in ${minutes} min` : "Starting now", icon: "/stellar-192.png", tag: e.uid}); } catch (x) {}
   }
@@ -344,6 +354,174 @@ function beep() {
     [0, .25, .5].forEach(t => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 880; g.gain.value = .08;
       o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + .15); });
   } catch (x) {}
+}
+
+// ------------------------------------------------------------------ own reminders
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const REPEAT_LABEL = {none: "Once", daily: "Every day", weekdays: "Every weekday (Mon–Fri)", weekly: "Every week on…", monthly: "Every month on this date"};
+const at = (day, time) => new Date(`${isoDay(day)}T${time}:00`);
+function occursOn(r, day) {
+  const dayStr = isoDay(day);
+  if (r.repeat === "none") return dayStr === r.date;
+  if (r.date && dayStr < r.date && r.repeat !== "monthly") return false;   // repeats start on their date, if set
+  const wd = (day.getDay() + 6) % 7;
+  if (r.repeat === "daily") return true;
+  if (r.repeat === "weekdays") return wd < 5;
+  if (r.repeat === "weekly") return r.days.includes(wd);
+  if (r.repeat === "monthly") {
+    if (!r.date || dayStr < r.date) return false;
+    const want = +r.date.slice(8, 10), last = new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate();
+    return day.getDate() === Math.min(want, last);
+  }
+  return false;
+}
+function nextOccurrence(r, from = new Date()) {
+  if (!r.active) return null;
+  const d = new Date(from); d.setHours(0, 0, 0, 0);
+  for (let i = 0; i < 400; i++, d.setDate(d.getDate() + 1)) {
+    if (occursOn(r, d) && at(d, r.time) > from) return at(d, r.time);
+  }
+  return null;
+}
+function lastOccurrence(r, now = new Date()) {
+  const d = new Date(now); d.setHours(0, 0, 0, 0);
+  for (let i = 0; i < 2; i++, d.setDate(d.getDate() - 1)) {
+    if (occursOn(r, d) && at(d, r.time) <= now) return at(d, r.time);
+  }
+  return null;
+}
+const occKey = t => `${isoDay(t)} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+function describeRepeat(r) {
+  if (r.repeat === "none") return `Once, ${fmtDate(r.date)}`;
+  if (r.repeat === "weekly") return "Every " + r.days.map(d => WEEKDAYS[d]).join(", ");
+  if (r.repeat === "monthly") return `Monthly on the ${+r.date.slice(8, 10)}${["th", "st", "nd", "rd"][(+r.date.slice(8, 10) % 10 < 4 && Math.floor(+r.date.slice(8, 10) / 10) !== 1) ? +r.date.slice(8, 10) % 10 : 0]}`;
+  return REPEAT_LABEL[r.repeat];
+}
+function checkOwnReminders() {
+  if (S.alerting || $("dialog.reminder")) return;
+  const now = new Date();
+  for (const r of S.doc.reminders || []) {
+    if (!r.active) continue;
+    const occ = lastOccurrence(r, now);
+    if (!occ) continue;
+    // one-off reminders are still shown if the board was closed when they were due (up to 12 h late)
+    const grace = r.repeat === "none" ? 12 * 3600e3 : 10 * 60e3;
+    if (now - occ > grace) continue;
+    const key = occKey(occ);
+    if ((r.last_fired || "") >= key) continue;
+    let seen = false; try { seen = localStorage.getItem("stellar_own_" + r.id) === key; } catch (x) {}
+    if (seen) continue;
+    try { localStorage.setItem("stellar_own_" + r.id, key); } catch (x) {}
+    fireOwnReminder(r, occ, key);
+    return;
+  }
+}
+function fireOwnReminder(r, occ, key) {
+  beep();
+  if ("Notification" in window && Notification.permission === "granted") {
+    try { new Notification(r.title, {body: r.note || `Reminder for ${r.time}`, icon: "/stellar-192.png", tag: "own" + r.id}); } catch (x) {}
+  }
+  // record it on the server so other open boards don't fire it again; one-off reminders switch off
+  api("/api/items/reminders", {method: "POST", body: {item: {...r, last_fired: key, active: r.repeat !== "none"}}}).then(() => { if (S.view === "reminders") render(); }).catch(() => {});
+  afterStar(() => ownReminderWindow(r, occ));
+}
+function ownReminderWindow(r, occ) {
+  const late = Math.round((Date.now() - occ) / 60000);
+  const d = dialog(`<h2>Reminder</h2>
+    <p style="font-size:22px;margin:10px 0 4px"><b>${esc(r.title)}</b></p>
+    ${r.note ? `<p>${esc(r.note)}</p>` : ""}
+    <p class="muted small">${esc(r.time)} · ${esc(describeRepeat(r))}${late > 2 ? ` · due ${late} min ago` : ""}</p>
+    <div class="actions"><button class="btn" value="snooze10">Snooze 10 min</button><button class="btn primary" value="ok">OK</button></div>`, {cls: "reminder"});
+  $("form", d).addEventListener("submit", ev => {
+    if (ev.submitter && ev.submitter.value === "snooze10") {
+      const t = new Date(Date.now() + 10 * 60000);
+      const hhmm = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+      act(() => api("/api/items/reminders", {method: "POST", body: {item: {title: r.title, note: r.note, time: hhmm, date: isoDay(t), repeat: "none"}}}), `Snoozed until ${hhmm}`);
+    }
+  });
+}
+function shootingStar() {
+  const c = document.createElement("canvas");
+  c.className = "star-overlay";
+  c.setAttribute("aria-hidden", "true");
+  document.body.append(c);
+  const dpr = devicePixelRatio || 1, W = innerWidth, H = innerHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr);
+  const x0 = -80, y0 = H * (0.08 + Math.random() * 0.2), x1 = W + 80, y1 = H * (0.55 + Math.random() * 0.3);
+  const dur = 2200, t0 = performance.now(), trail = [], sparks = [];
+  const frame = now => {
+    const t = Math.min(1, (now - t0) / dur), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+    const x = x0 + (x1 - x0) * e, y = y0 + (y1 - y0) * e + Math.sin(e * Math.PI) * -H * 0.08;
+    trail.push({x, y});
+    if (trail.length > 38) trail.shift();
+    if (Math.random() < .7) sparks.push({x, y, vx: (Math.random() - .5) * 1.6, vy: Math.random() * 1.4, life: 1});
+    g.clearRect(0, 0, W, H);
+    for (let i = 1; i < trail.length; i++) {
+      const a = i / trail.length;
+      g.strokeStyle = `rgba(${180 + 75 * a},${220 + 35 * a},255,${a * .9})`;
+      g.lineWidth = 1 + a * 6; g.lineCap = "round";
+      g.beginPath(); g.moveTo(trail[i - 1].x, trail[i - 1].y); g.lineTo(trail[i].x, trail[i].y); g.stroke();
+    }
+    for (const s of sparks) { s.x += s.vx; s.y += s.vy; s.life -= .025;
+      if (s.life > 0) { g.fillStyle = `rgba(255,${200 + 55 * s.life},${150 + 105 * s.life},${s.life})`; g.fillRect(s.x, s.y, 2, 2); } }
+    const glow = g.createRadialGradient(x, y, 0, x, y, 26);
+    glow.addColorStop(0, "rgba(255,255,255,1)"); glow.addColorStop(.25, "rgba(160,230,255,.85)"); glow.addColorStop(1, "rgba(79,209,255,0)");
+    g.fillStyle = glow; g.beginPath(); g.arc(x, y, 26, 0, 7); g.fill();
+    if (t < 1 || sparks.some(s => s.life > 0)) requestAnimationFrame(frame);
+    else { c.style.opacity = "0"; setTimeout(() => c.remove(), 600); }
+  };
+  requestAnimationFrame(frame);
+}
+function viewReminders(main) {
+  const list = (S.doc.reminders || []).map(r => ({r, next: nextOccurrence(r)}))
+    .sort((a, b) => (a.next ? a.next.getTime() : Infinity) - (b.next ? b.next.getTime() : Infinity) || a.r.title.localeCompare(b.r.title));
+  const fmtNext = d => d ? d.toLocaleString(undefined, {weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "—";
+  main.innerHTML = `<div class="viewhead"><div><h1>Reminders</h1><p>Your own reminders, once or on a schedule. When one is due, a shooting star crosses the board and a reminder window opens.</p></div>
+    <div class="spacer"></div><button class="btn" id="tryStar">Show the shooting star</button><button class="btn primary" id="addR">+ Reminder</button></div>
+    ${"Notification" in window && Notification.permission !== "granted" ? `<div class="banner"><span>Allow desktop notifications to get reminders even when this tab is behind other windows.</span><button class="btn small" id="allowN">Allow</button></div>` : ""}
+    ${list.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Reminder</th><th>Time</th><th>Repeats</th><th>Next</th><th>On</th></tr></thead><tbody>
+      ${list.map(({r, next}) => `<tr class="click" data-id="${r.id}"${r.active ? "" : ' style="opacity:.5"'}><td><b>${esc(r.title)}</b>${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
+        <td>${esc(r.time)}</td><td>${esc(describeRepeat(r))}</td><td>${esc(fmtNext(next))}</td>
+        <td><input type="checkbox" data-toggle="${r.id}"${r.active ? " checked" : ""} aria-label="Reminder on"></td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="panel empty">No reminders yet. Add one for anything you mustn't forget, like a weekly timesheet, a daily stand-up or a one-off call.</div>`}
+    <p class="small muted" style="margin-top:10px">Reminders pop up while the board is open in a browser tab. A one-off reminder that came due while the board was closed shows when you next open it (up to 12 hours late).</p>`;
+  $("#addR").onclick = () => reminderDialog({});
+  $("#tryStar").onclick = shootingStar;
+  if ($("#allowN")) $("#allowN").onclick = () => Notification.requestPermission().then(() => render());
+  $$("tr[data-id]", main).forEach(tr => tr.onclick = e => { if (!e.target.matches("[data-toggle]")) reminderDialog(byId("reminders", tr.dataset.id)); });
+  $$("[data-toggle]", main).forEach(cb => cb.onchange = () => { const r = byId("reminders", cb.dataset.toggle); act(() => api("/api/items/reminders", {method: "POST", body: {item: {...r, active: cb.checked}}})); });
+}
+function reminderDialog(r) {
+  const isNew = !r.id;
+  const now = new Date(Date.now() + 3600e3);
+  const d = dialog(`<h2>${isNew ? "New reminder" : "Edit reminder"}</h2>
+    <label class="f">Remind me to</label><input name="title" value="${esc(r.title || "")}" required placeholder="e.g. Fill in timesheet">
+    <div class="grid3"><div><label class="f">Time</label><input type="time" name="time" required value="${esc(r.time || `${String(now.getHours()).padStart(2, "0")}:00`)}"></div>
+      <div><label class="f">Repeat</label><select name="repeat">${opts(Object.entries(REPEAT_LABEL), r.repeat || "none")}</select></div>
+      <div id="rdate"><label class="f" id="rdateLabel">Date</label><input type="date" name="date" value="${esc(r.date || S.today)}"></div></div>
+    <div id="rdays"><label class="f">On these days</label><div class="toggles">${WEEKDAYS.map((w, i) => `<label><input type="checkbox" name="days" value="${i}"${(r.days || []).includes(i) ? " checked" : ""}> ${w}</label>`).join("")}</div></div>
+    <label class="f">Note <small>(optional)</small></label><input name="note" value="${esc(r.note || "")}">
+    <label class="toggles" style="margin-top:12px"><label><input type="checkbox" name="active"${r.active === false ? "" : " checked"}> Reminder on</label></label>
+    <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button>`}
+      <button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div>`);
+  const f = $("form", d);
+  const sync = () => { const rep = f.repeat.value;
+    $("#rdays", d).hidden = rep !== "weekly";
+    $("#rdateLabel", d).textContent = rep === "none" ? "Date" : rep === "monthly" ? "First date (repeats on this day each month)" : "Starting";
+  };
+  f.repeat.onchange = sync; sync();
+  f.addEventListener("submit", e => {
+    const v = e.submitter && e.submitter.value;
+    if (v === "delete") { if (confirm("Delete this reminder?")) act(() => api("/api/items/reminders/delete", {method: "POST", body: {id: r.id}}), "Deleted"); else e.preventDefault(); return; }
+    if (v !== "save") return;
+    const fd = new FormData(f);
+    const item = {...r, title: fd.get("title"), time: fd.get("time"), repeat: fd.get("repeat"), date: fd.get("date") || "",
+                  days: picked(f, "days").map(Number), note: fd.get("note"), active: !!fd.get("active")};
+    // a changed schedule should fire again even if an older time already fired
+    if (!isNew && (item.time !== r.time || item.date !== r.date || item.repeat !== r.repeat)) item.last_fired = "";
+    act(() => api("/api/items/reminders", {method: "POST", body: {item}}), "Saved");
+  });
 }
 
 // ------------------------------------------------------------------ CONTACTS
@@ -761,9 +939,12 @@ function activityDialog(a) {
     ${mod("contacts") ? `<label class="f">People</label>${multiPick("contacts", contactOpts(), a.contacts)}` : ""}
     ${settings().topics.length ? `<label class="f">Topics</label>${multiPick("topics", topicOpts(), a.topics)}` : ""}
     ${others.length ? `<label class="f">Depends on <small>(must finish first)</small></label>${multiPick("deps", others, dependsOn)}` : ""}
+    <label class="f">Thread keywords <small>(words in mail subjects and file names that belong to this activity, separated by commas)</small></label>
+    <input name="keywords" value="${esc((a.keywords || []).join(", "))}" placeholder="e.g. survey, questionnaire, sampling">
     <label class="f">Notes</label><textarea name="notes">${esc(a.notes || "")}</textarea>
-    <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button>`}
+    <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button><button class="btn" type="button" id="openThread">Thread</button>`}
       <button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div>`, {wide: true});
+  if (!isNew) $("#openThread", d).onclick = () => { d.close(); threadDialog(a); };
   const f = $("form", d);
   f.addEventListener("submit", e => {
     const v = e.submitter && e.submitter.value;
@@ -774,13 +955,29 @@ function activityDialog(a) {
     act(async () => {
       const r = await api("/api/items/activities", {method: "POST", body: {item: {...a, title: fd.get("title"), start: fd.get("start"), end: fd.get("end"),
         status: fd.get("status"), owner: fd.get("owner"), milestone: fd.get("milestone") || "", notes: fd.get("notes"),
-        contacts: picked(f, "contacts"), topics: picked(f, "topics")}}});
+        contacts: picked(f, "contacts"), topics: picked(f, "topics"), keywords: fd.get("keywords")}}});
       const id = r.item.id;
       const cur = S.doc.links.filter(l => l.to === id && l.kind === "depends");
       for (const l of cur) if (!deps.includes(l.from)) await api("/api/items/links/delete", {method: "POST", body: {id: l.id}});
       for (const from of deps) if (!cur.some(l => l.from === from)) await api("/api/items/links", {method: "POST", body: {item: {from, to: id, kind: "depends"}}});
     }, "Saved");
   });
+}
+
+async function threadDialog(a) {
+  let t;
+  try { t = await api("/api/thread/" + encodeURIComponent(a.id)); } catch (e) { toast(e.message, true); return; }
+  const icon = {mail: "✉", file: "▤", task: "✓"};
+  const d = dialog(`<h2>${esc(a.title)}: thread</h2>
+    <p class="muted small">Everything that belongs to this activity: mail conversations and files matching its keywords${t.keywords.length ? ` (${t.keywords.map(esc).join(", ")})` : ""} or its people and topics, and its tasks.
+    ${!S.mail.count ? "Read mail under Setup to see conversations. " : ""}${!S.filemap.count ? "Scan the working folder to see files." : ""}</p>
+    <div class="kpis"><div class="kpi"><b>${t.conversations.length}</b><span>conversations</span></div><div class="kpi"><b>${t.files.length}</b><span>files</span></div><div class="kpi"><b>${t.tasks.length}</b><span>tasks</span></div></div>
+    ${t.timeline.length ? `<div class="tablewrap" style="max-height:52vh"><table class="t"><thead><tr><th></th><th>When</th><th>What</th><th></th></tr></thead><tbody>
+      ${t.timeline.map(e => `<tr><td>${icon[e.type]}</td><td class="small" style="white-space:nowrap">${esc((e.date || "").slice(0, 10))}</td><td>${esc(e.title)}</td><td class="small muted">${esc(e.detail)}</td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="empty">Nothing linked yet. Add thread keywords to the activity, or link people and topics.</div>`}
+    <div class="actions"><button class="btn" type="button" id="addTaskT">+ Task for this activity</button><button class="btn" type="button" id="editA">Edit activity</button><button class="btn primary" value="ok">Close</button></div>`, {wide: true});
+  $("#addTaskT", d).onclick = () => { d.close(); taskDialog({column: "today", activity: a.id, topics: a.topics, contacts: a.contacts}); };
+  $("#editA", d).onclick = () => { d.close(); activityDialog(byId("activities", a.id)); };
 }
 
 // ------------------------------------------------------------------ SETUP
@@ -818,12 +1015,12 @@ function viewSetup(main) {
 
     <section class="panel"><h2>5 · Email</h2>
       <p class="hint">Stellar PM reads only who wrote to whom, when and the subject line, to build the network and suggest contacts. Message bodies are not stored.</p>
-      <div class="grid3"><div><label class="f">Mail source</label><select id="emMode">${opts([["off", "Off"], ["imap", "IMAP mailbox"], ["outlook", "Outlook desktop app (Windows)"], ["eml", "Folder of .eml files"]], s.email.mode)}</select></div>
+      <div class="grid3"><div><label class="f">Mail source</label><select id="emMode">${opts([["off", "Off"], ["imap", "IMAP mailbox"], ["outlook", "Outlook desktop app (Windows)"], ["eml", "Folder of .eml / .mbox files"]], s.email.mode)}</select></div>
         <div><label class="f">Look back (days)</label><input type="number" id="emDays" min="1" max="3650" value="${s.email.days}"></div></div>
       <div id="emImap" class="grid3" ${s.email.mode === "imap" ? "" : "hidden"}><div><label class="f">IMAP server</label><input id="emHost" placeholder="e.g. imap.gmail.com" value="${esc(s.email.host)}"></div>
         <div><label class="f">Port</label><input type="number" id="emPort" value="${s.email.port}"></div><div><label class="f">User name</label><input id="emUser" value="${esc(s.email.username)}"></div>
         <div style="grid-column:1/-1" class="small ${F.imap_password_set ? "muted" : ""}" ${F.imap_password_set ? "" : 'style="color:var(--amber)"'}>${F.imap_password_set ? "Mail password is set on the server." : "Set the STELLAR_IMAP_PASSWORD environment variable on the server (use an app password). Passwords are never stored in the project."}</div></div>
-      <div id="emEml" ${s.email.mode === "eml" ? "" : "hidden"}><label class="f">Folder with .eml files</label><input id="emDir" value="${esc(s.email.eml_dir)}"></div>
+      <div id="emEml" ${s.email.mode === "eml" ? "" : "hidden"}><label class="f">Folder with .eml files or .mbox archives <small>(e.g. Google Takeout)</small></label><input id="emDir" value="${esc(s.email.eml_dir)}"></div>
       <div id="emOutlook" class="small muted" ${s.email.mode === "outlook" ? "" : "hidden"} style="margin-top:8px">Reads the Inbox, Sent Items and Calendar of the Outlook app on this PC. Needs <span class="mono">pip install pywin32</span>, and Outlook must be installed. Only works when Stellar PM runs on your own Windows computer.</div>
       <div class="row" style="margin-top:14px"><button class="btn primary" id="saveMail">Save</button><button class="btn" id="readMail">Save and read mail</button>
         <span class="small muted">${S.mail.fetched_at ? `Last read ${esc(S.mail.fetched_at)} · ${S.mail.count} messages` : "Not read yet"}</span></div></section>
@@ -840,7 +1037,10 @@ function viewSetup(main) {
       <p class="hint">Download everything as Excel, or keep a full backup you can load again. ${F.local ? "Data is kept in the data folder next to the program." : "On a free hosted server, data can be lost when the server restarts. Download a backup regularly."}</p>
       <div class="row"><a class="btn" href="/api/export.xlsx">Download Excel</a><a class="btn" href="/api/backup.json">Download backup</a>
         <label class="btn" style="cursor:pointer">Load backup…<input type="file" accept=".json,application/json" id="restoreFile" hidden></label>
-        <button class="btn" id="showHist">Change history</button></div><div id="hist"></div></section>
+        <button class="btn" id="showHist">Change history</button></div><div id="hist"></div>
+      <label class="f" style="margin-top:16px">Import a setup file <small>(adds topics, contacts, milestones, activities, tasks and reminders without removing anything; see SETUP_WITH_CLAUDE.md)</small></label>
+      <div class="row"><label class="btn" style="cursor:pointer">Import setup file…<input type="file" accept=".json,application/json" id="importFile" hidden></label>
+        <a class="btn ghost" href="/setup-template.json" download>Download template</a></div><div id="importReport"></div></section>
     ${first ? `<div class="row"><button class="btn primary" id="finish">Finish setup and open the board</button></div>` : ""}
     <p class="small muted">Stellar PM ${esc(F.version || "")} · ${F.local ? "local mode (only this computer)" : "shared mode (sign-in required)"}${F.claude_api ? " · Claude API connected" : ""}</p>
     </div>`;
@@ -869,7 +1069,16 @@ function viewSetup(main) {
       if (r.error) toast(r.error, true); render(); } catch (e) { toast(e.message, true); } });
   $("#notif").onclick = () => { if (!("Notification" in window)) return toast("This browser has no desktop notifications.", true);
     Notification.requestPermission().then(p => toast(p === "granted" ? "Notifications on" : "Notifications not allowed", p !== "granted")); };
-  $("#testRem").onclick = () => showReminder({uid: "test" + Date.now(), title: "Test meeting", start: new Date(Date.now() + 5 * 60000).toISOString().slice(0, 19).replace("T", " "), end: ""}, 5);
+  $("#testRem").onclick = () => showReminder({uid: "test" + Date.now(), title: "Test meeting", start: occKey(new Date(Date.now() + 5 * 60000)) + ":00", end: ""}, 5);
+  $("#importFile").onchange = async e => {
+    const file = e.target.files[0]; if (!file) return;
+    const r = await act(async () => api("/api/import", {method: "POST", body: await file.text(), raw: true}), "Setup file imported");
+    if (!r) return;
+    const rp = r.report, fmt = o => Object.entries(o).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(", ") || "nothing";
+    const box = $("#importReport");
+    if (box) box.innerHTML = `<div class="banner ok" style="margin-top:10px;display:block">Added: ${esc(fmt(rp.added))}.<br>Updated: ${esc(fmt(rp.updated))}.
+      ${rp.unknown.length ? `<br><b>Not found, so not linked:</b> ${rp.unknown.map(esc).join("; ")}` : ""}</div>`;
+  };
   $("#restoreFile").onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
     if (!confirm("Replace everything on this board with the backup? The current state stays in the change history.")) return;
@@ -908,7 +1117,7 @@ async function boot() {
   render();
   await loadEvents();
   if (S.view === "today") render();
-  setInterval(() => { if (!S.snoozeUntil || Date.now() > S.snoozeUntil) checkReminders(); }, 15000);
+  setInterval(() => { if (!S.snoozeUntil || Date.now() > S.snoozeUntil) checkReminders(); checkOwnReminders(); }, 15000);
   setInterval(loadEvents, 5 * 60000);
   // pick up other people's changes and a new day
   setInterval(async () => {
@@ -916,6 +1125,6 @@ async function boot() {
     const rev = S.doc.rev, day = S.today;
     try { const r = await fetch("/api/state", {headers: {"X-Stellar": "1"}}); if (r.ok) { const j = await r.json(); if (j.doc.rev !== rev || j.today !== day) { absorb(j); if (!["network", "setup"].includes(S.view)) render(); } } } catch (e) {}
   }, 60000);
-  setTimeout(checkReminders, 2000);
+  setTimeout(() => { checkReminders(); checkOwnReminders(); }, 2000);
 }
 boot();

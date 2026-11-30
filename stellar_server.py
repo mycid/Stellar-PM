@@ -40,9 +40,11 @@ import auth as au
 import calendar_feed as cf
 import claude_assist as ca
 import filemap as fm
+import importer as im
 import mail as ml
 import network as nw
 import store as st
+import threads as th
 import xlsx_export as xe
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -173,7 +175,7 @@ SEC_HEADERS = {
                                "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'",
 }
 PUBLIC = {"/login", "/login.html", "/favicon.ico", "/manifest.webmanifest", "/stellar-32.png", "/stellar-64.png",
-          "/stellar-192.png", "/stellar-512.png", "/style.css", "/app.js"}
+          "/stellar-192.png", "/stellar-512.png", "/style.css", "/app.js", "/setup-template.json"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -269,10 +271,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, events())
             if p == "/api/network":
                 return self._json(200, nw.build(s.snapshot(), s.mail(), s.filemap()))
+            if p.startswith("/api/thread/"):
+                try:
+                    return self._json(200, th.build(s.snapshot(), p.rsplit("/", 1)[1], s.mail(), s.filemap()))
+                except KeyError:
+                    return self._json(404, {"error": "That activity no longer exists."})
             if p == "/api/history":
                 return self._json(200, {"history": s.history()})
             if p == "/api/export.xlsx":
-                raw = xe.project_workbook(s.snapshot(), s.filemap())
+                doc = s.snapshot()
+                known = {(c["fields"].get("email") or "").lower() for c in doc["contacts"]}
+                own = [doc["settings"]["email"].get("username", ""), doc["settings"].get("owner_email", "")]
+                people = [dict(pp, known=pp["email"] in known) for pp in ml.address_book(s.mail().get("messages", []), own)]
+                raw = xe.project_workbook(doc, s.filemap(), people)
                 return self._download(raw, self._file_name("xlsx"),
                                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
             if p == "/api/backup.json":
@@ -346,6 +357,10 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/backup":
                 s.replace_all(json.loads(self._body() or b"{}"), by)
                 return self._json(200, {"ok": True, **state(user)})
+            if p == "/api/import":
+                data = json.loads(self._body() or b"{}")
+                _, report = s.apply(lambda doc: im.merge(doc, data), by, "Imported a setup file")
+                return self._json(200, {"ok": True, "report": report, **state(user)})
             if p == "/api/scan":
                 if not JOBS_LOCK.acquire(blocking=False):
                     return self._json(409, {"error": "A scan or mail fetch is already running."})

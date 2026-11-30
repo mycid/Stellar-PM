@@ -5,7 +5,8 @@ Three sources are supported:
             The password is read from the STELLAR_IMAP_PASSWORD environment
             variable and is never stored. Use an app password where offered.
   outlook - the Outlook desktop app on the same Windows PC (needs pywin32).
-  eml     - a folder of saved .eml files (works everywhere).
+  eml     - a folder of saved .eml files and/or .mbox archives (Google Takeout,
+            Thunderbird); works everywhere.
 
 Only headers (sender, recipients, date, subject) are kept, plus meeting
 invitations found in messages. Message bodies are not stored.
@@ -18,6 +19,7 @@ import email.policy
 import email.utils
 import glob
 import imaplib
+import mailbox
 import os
 import re
 
@@ -136,7 +138,23 @@ def fetch_eml(cfg):
             continue
         messages.append(_from_message(msg, (msg.get("Message-ID") or path).strip()))
         events.extend(_invites(msg))
-    return messages, events
+    # .mbox archives, e.g. from Google Takeout or Thunderbird; only recent messages are kept
+    since = (dt.datetime.now() - dt.timedelta(days=int(cfg.get("days") or 60))).isoformat(sep=" ")
+    for path in sorted(glob.glob(os.path.join(folder, "**", "*.mbox"), recursive=True)):
+        try:
+            box = mailbox.mbox(path, factory=lambda f: email.message_from_binary_file(f, policy=email.policy.default), create=False)
+            for i, msg in enumerate(box):
+                if msg is None:
+                    continue
+                m = _from_message(msg, (msg.get("Message-ID") or f"{path}:{i}").strip())
+                if m["date"] and m["date"] < since:
+                    continue
+                messages.append(m)
+        except (OSError, mailbox.Error):
+            continue
+    if not messages:
+        raise ValueError("No .eml or .mbox files with recent mail were found in that folder.")
+    return messages[-MAX_MESSAGES * 4:], events
 
 
 def fetch_outlook(cfg):

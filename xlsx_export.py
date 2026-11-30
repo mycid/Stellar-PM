@@ -83,7 +83,7 @@ def workbook(sheets):
     return buf.getvalue()
 
 
-def project_workbook(doc, filemap=None):
+def project_workbook(doc, filemap=None, people=None):
     s = doc["settings"]
     contacts = {c["id"]: c["name"] for c in doc["contacts"]}
     acts = {a["id"]: a["title"] for a in doc["activities"]}
@@ -107,9 +107,9 @@ def project_workbook(doc, filemap=None):
                        [[x["title"], x["due"], x["status"], x["owner"], "; ".join(x["topics"]), x["notes"]]
                         for x in sorted(doc["milestones"], key=lambda x: x["due"] or "9999")]))
     if m.get("activities"):
-        sheets.append(("Activities", ["Title", "Start", "End", "Status", "Owner", "Milestone", "Topics", "Contacts", "Notes"],
+        sheets.append(("Activities", ["Title", "Start", "End", "Status", "Owner", "Milestone", "Topics", "Keywords", "Contacts", "Notes"],
                        [[a["title"], a["start"], a["end"], a["status"], a["owner"], mss.get(a.get("milestone"), ""),
-                         "; ".join(a["topics"]), names(a["contacts"], contacts), a["notes"]]
+                         "; ".join(a["topics"]), ", ".join(a.get("keywords") or []), names(a["contacts"], contacts), a["notes"]]
                         for a in sorted(doc["activities"], key=lambda a: a["start"] or "9999")]))
         sheets.append(("Links", ["From", "To", "Kind", "Note"],
                        [[acts.get(l["from"], l["from"]), acts.get(l["to"], l["to"]), l["kind"], l["note"]] for l in doc["links"]]))
@@ -117,5 +117,14 @@ def project_workbook(doc, filemap=None):
         sheets.append(("File map", ["Path", "Type", "Size (KB)", "Modified", "Topics", "Mentions"],
                        [[f["path"], f["ext"], round(f["size"] / 1024, 1), f["modified"], "; ".join(f["topics"]),
                          names(f.get("contacts", []), contacts)] for f in filemap["files"]]))
+    if m.get("tasks") and doc.get("reminders"):
+        days = "Mon Tue Wed Thu Fri Sat Sun".split()
+        sheets.append(("Reminders", ["Reminder", "Time", "Repeat", "Date", "Days", "Active", "Note"],
+                       [[r["title"], r["time"], r["repeat"], r["date"], ", ".join(days[d] for d in r["days"]),
+                         "yes" if r["active"] else "no", r["note"]] for r in doc["reminders"]]))
+    if people:
+        sheets.append(("People in mail", ["Name", "Email", "Messages", "Last message", "Topics", "In contacts"],
+                       [[p["name"], p["email"], p["count"], p["last"], "; ".join(p["topics"]), "yes" if p.get("known") else ""]
+                        for p in people[:2000]]))
     sheets.append(("Topics", ["Topic", "Keywords"], [[t["name"], ", ".join(t["keywords"])] for t in s["topics"]]))
     return workbook(sheets)

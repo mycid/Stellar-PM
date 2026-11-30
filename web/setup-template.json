@@ -1,0 +1,33 @@
+{
+  "project_name": "My project",
+  "topics": [
+    {"name": "Budget", "keywords": ["invoice", "cost", "payment"], "color": "#ffb547"},
+    {"name": "Fieldwork", "keywords": ["survey", "sampling", "site visit"], "color": "#5cf2a5"}
+  ],
+  "contact_fields": [
+    {"label": "Organisation", "type": "text"},
+    {"label": "Role", "type": "text"},
+    {"label": "Email", "type": "email"},
+    {"label": "Relationship", "type": "select", "options": ["Team", "Partner", "Funder", "Stakeholder"]}
+  ],
+  "contacts": [
+    {"name": "Ana Example", "email": "ana@example.org", "organisation": "Example Institute", "role": "Field lead",
+     "relationship": "Partner", "topics": ["Fieldwork"], "notes": "Main contact for the survey"}
+  ],
+  "milestones": [
+    {"title": "Inception report", "due": "2027-01-31", "status": "not started", "owner": "Me"}
+  ],
+  "activities": [
+    {"title": "Ethics approval", "start": "2026-12-01", "end": "2026-12-20", "status": "planned"},
+    {"title": "Baseline survey", "start": "2027-01-05", "end": "2027-03-01", "status": "planned",
+     "milestone": "Inception report", "contacts": ["Ana Example"], "topics": ["Fieldwork"],
+     "keywords": ["baseline", "questionnaire"], "depends_on": ["Ethics approval"]}
+  ],
+  "tasks": [
+    {"title": "Send questionnaire draft to Ana", "column": "today", "priority": "high", "activity": "Baseline survey"}
+  ],
+  "reminders": [
+    {"title": "Fill in timesheet", "time": "16:30", "repeat": "weekly", "days": [4]},
+    {"title": "Plan tomorrow", "time": "17:00", "repeat": "weekdays"}
+  ]
+}

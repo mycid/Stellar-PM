@@ -1,5 +1,6 @@
 """Integration tests: run the server on a temporary data folder and call the API."""
 import datetime as dt
+import email.utils
 import http.cookiejar
 import io
 import json
@@ -183,8 +184,8 @@ class LocalMode(Base):
         (work / ".git" / "x.txt").write_text("budget")
         mails = Path(self.tmp) / "mail"
         mails.mkdir()
-        start = (dt.datetime.utcnow() + dt.timedelta(hours=2)).strftime("%Y%m%dT%H%M00Z")
-        end = (dt.datetime.utcnow() + dt.timedelta(hours=3)).strftime("%Y%m%dT%H%M00Z")
+        start = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2)).strftime("%Y%m%dT%H%M00Z")
+        end = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).strftime("%Y%m%dT%H%M00Z")
         for n in range(3):
             (mails / f"{n}.eml").write_text(EML.format(n=n, start=start, end=end))
         self.call("/api/settings", {"topics": [{"name": "Budget", "keywords": "invoice"}, {"name": "Workshop", "keywords": ""}],
@@ -208,6 +209,9 @@ class LocalMode(Base):
         self.assertNotIn("me@example.com", emails)
         self.assertTrue(emails["ana@example.org"]["known"])
         self.assertEqual(emails["ana@example.org"]["topics"], ["Budget", "Workshop"])
+        _, raw = self.call("/api/export.xlsx")
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            self.assertIn('name="People in mail"', z.read("xl/workbook.xml").decode())
         code, r = self.call("/api/contacts/from-mail", {"emails": ["bo@example.net", "ana@example.org"]})
         self.assertEqual(r["added"], 1)
         _, ev = self.call("/api/events")
@@ -234,6 +238,72 @@ class LocalMode(Base):
         code, raw = self.call("/")
         self.assertIn(b"Stellar PM", raw)
         code, r = self.call("/../stellar_server.py")
+        self.assertEqual(code, 404)
+
+
+class NewFeatures(Base):
+    def test_reminders_validation(self):
+        ok = [{"title": "Timesheet", "time": "16:30", "repeat": "weekly", "days": [4]},
+              {"title": "Stand-up", "time": "09:00", "repeat": "weekdays"},
+              {"title": "Call bank", "time": "10:15", "repeat": "none", "date": "2026-12-03"},
+              {"title": "Rent", "time": "08:00", "repeat": "monthly", "date": "2026-12-31"}]
+        for item in ok:
+            code, r = self.call("/api/items/reminders", {"item": item})
+            self.assertEqual(code, 200, r)
+        bad = [{"title": "x", "time": "", "repeat": "daily"}, {"title": "x", "time": "25:00"},
+               {"title": "x", "time": "10:00", "repeat": "weekly", "days": []},
+               {"title": "x", "time": "10:00", "repeat": "none"}, {"title": "x", "time": "10:00", "repeat": "yearly"}]
+        for item in bad:
+            code, _ = self.call("/api/items/reminders", {"item": item})
+            self.assertEqual(code, 409, item)
+        _, raw = self.call("/api/export.xlsx")
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            self.assertIn('name="Reminders"', z.read("xl/workbook.xml").decode())
+
+    def test_import_template_twice(self):
+        data = json.loads((ROOT / "web" / "setup-template.json").read_bytes())
+        data["activities"][1]["contacts"].append("Nobody Known")
+        code, r = self.call("/api/import", json.dumps(data).encode(), raw=True)
+        self.assertEqual(code, 200, r)
+        rep, doc = r["report"], r["doc"]
+        self.assertEqual(rep["added"]["activities"], 2)
+        self.assertEqual(rep["added"]["links"], 1)
+        self.assertEqual(rep["added"]["reminders"], 2)
+        self.assertIn("Baseline survey: person 'Nobody Known'", rep["unknown"])
+        ana = doc["contacts"][0]
+        self.assertEqual((ana["fields"]["organisation"], ana["fields"]["relationship"]), ("Example Institute", "Partner"))
+        survey = next(a for a in doc["activities"] if a["title"] == "Baseline survey")
+        self.assertEqual(survey["contacts"], [ana["id"]])
+        self.assertEqual(survey["keywords"], ["baseline", "questionnaire"])
+        self.assertEqual(doc["tasks"][0]["activity"], survey["id"])
+        self.assertTrue(survey["milestone"])
+        code, r = self.call("/api/import", json.dumps(data).encode(), raw=True)
+        self.assertEqual((len(r["doc"]["contacts"]), len(r["doc"]["activities"]), len(r["doc"]["links"]), len(r["doc"]["tasks"])), (1, 2, 1, 1))
+        self.assertNotIn("activities", r["report"]["added"])
+        code, r = self.call("/api/import", b"[1,2]", raw=True)
+        self.assertEqual(code, 409)
+
+    def test_thread(self):
+        work = Path(self.tmp) / "work"
+        work.mkdir()
+        (work / "baseline questionnaire v2.docx").write_text("x")
+        (work / "unrelated.txt").write_text("x")
+        mails = Path(self.tmp) / "mail"
+        mails.mkdir()
+        for n, subj in enumerate(["Baseline questionnaire", "RE: Baseline questionnaire", "Lunch?"]):
+            (mails / f"{n}.eml").write_text(f"From: Ana <ana@example.org>\nTo: me@x.com\nDate: Mon, {n + 1} Nov 2026 10:00:00 +0100\n"
+                                            f"Subject: {subj}\nMessage-ID: <{n}@x>\n\nhi\n")
+        self.call("/api/settings", {"workdir": {"primary": str(work)}, "email": {"mode": "eml", "eml_dir": str(mails)}})
+        self.call("/api/scan", {})
+        self.call("/api/mail/fetch", {})
+        _, a = self.call("/api/items/activities", {"item": {"title": "Survey", "keywords": "baseline, questionnaire"}})
+        _, t = self.call("/api/items/tasks", {"item": {"title": "Pilot test", "activity": a["item"]["id"]}})
+        code, th = self.call("/api/thread/" + a["item"]["id"])
+        self.assertEqual(code, 200)
+        self.assertEqual([(c["subject"], c["count"]) for c in th["conversations"]], [("Baseline questionnaire", 2)])
+        self.assertEqual([f["path"] for f in th["files"]], ["baseline questionnaire v2.docx"])
+        self.assertEqual([x["title"] for x in th["tasks"]], ["Pilot test"])
+        code, _ = self.call("/api/thread/nope")
         self.assertEqual(code, 404)
 
 
@@ -294,6 +364,18 @@ class Units(unittest.TestCase):
         g = nw.build(doc)
         top = g["summary"]["connectors"][0]
         self.assertEqual(top["label"], "b")
+
+    def test_mbox(self):
+        d = tempfile.mkdtemp()
+        try:
+            recent = email.utils.format_datetime(dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2))
+            with open(os.path.join(d, "All mail.mbox"), "w") as f:
+                for n, date in enumerate([recent, "Mon, 1 Jan 2018 10:00:00 +0000"]):
+                    f.write(f"From x@y {n}\nFrom: A <a@x.org>\nTo: b@y.org\nDate: {date}\nSubject: S{n}\nMessage-ID: <{n}@x>\n\nbody\n\n")
+            msgs, _ = ml.fetch_eml({"eml_dir": d, "days": 30})
+            self.assertEqual([m["subject"] for m in msgs], ["S0"])
+        finally:
+            shutil.rmtree(d)
 
     def test_parse_reply_rejects_prose(self):
         with self.assertRaises(ValueError):

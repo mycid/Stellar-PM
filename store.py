@@ -20,7 +20,8 @@ import uuid
 LOCK = threading.RLock()
 KEEP_SNAPSHOTS = 60
 
-KINDS = ("tasks", "contacts", "milestones", "activities", "links")
+KINDS = ("tasks", "contacts", "milestones", "activities", "links", "reminders")
+REPEATS = ("none", "daily", "weekdays", "weekly", "monthly")
 TASK_COLUMNS = ("today", "tomorrow", "later", "done")
 PRIORITIES = ("high", "medium", "low")
 FIELD_TYPES = ("text", "email", "phone", "url", "date", "number", "select", "longtext")
@@ -79,7 +80,7 @@ def default_project():
             "reminder_minutes": 5,
             "ignore_dirs": [".git", "node_modules", "__pycache__", "$RECYCLE.BIN", "System Volume Information"],
         },
-        "tasks": [], "contacts": [], "milestones": [], "activities": [], "links": [],
+        "tasks": [], "contacts": [], "milestones": [], "activities": [], "links": [], "reminders": [],
     }
 
 
@@ -186,7 +187,26 @@ def clean_item(kind, item, settings):
             raise StoreError("An activity cannot end before it starts.")
         out.update(title=title, start=start, end=end, status=status, owner=_s(item.get("owner"), 200),
                    milestone=_s(item.get("milestone"), 40), topics=_list(item.get("topics")),
-                   contacts=_list(item.get("contacts")), notes=_s(item.get("notes"), 5000))
+                   contacts=_list(item.get("contacts")), notes=_s(item.get("notes"), 5000),
+                   keywords=_list(item.get("keywords"), 30))
+    elif kind == "reminders":
+        title = _s(item.get("title"), 200)
+        if not title:
+            raise StoreError("A reminder needs a text.")
+        time_ = _time(item.get("time"))
+        if not time_:
+            raise StoreError("A reminder needs a time (HH:MM).")
+        repeat = item.get("repeat") or "none"
+        if repeat not in REPEATS:
+            raise StoreError(f"Unknown repeat '{repeat}'.")
+        date = _date(item.get("date"))
+        if repeat in ("none", "monthly") and not date:
+            raise StoreError("Choose the date for this reminder.")
+        days = sorted({int(d) for d in (item.get("days") or []) if str(d).isdigit() and 0 <= int(d) <= 6})
+        if repeat == "weekly" and not days:
+            raise StoreError("Choose at least one weekday.")
+        out.update(title=title, note=_s(item.get("note"), 1000), time=time_, date=date, repeat=repeat, days=days,
+                   active=item.get("active", True) is not False, last_fired=_s(item.get("last_fired"), 20))
     elif kind == "links":
         a, b = _s(item.get("from"), 40), _s(item.get("to"), 40)
         if not a or not b or a == b:
@@ -400,6 +420,13 @@ class Store:
                     for a in doc[coll]:
                         a["contacts"] = [c for c in a.get("contacts", []) if c != item_id]
             return self._commit(doc, by, f"Deleted {kind[:-1]} {item_id}")
+
+    def apply(self, fn, by="", what=""):
+        """Run fn(doc) on a copy of the project and save it as one change."""
+        with LOCK:
+            doc = copy.deepcopy(self.doc)
+            result = fn(doc)
+            return self._commit(doc, by, what), result
 
     def update_settings(self, new, by=""):
         with LOCK:
