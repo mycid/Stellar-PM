@@ -11,6 +11,15 @@ A small, self-hosted project-management board for one project team. It's built a
 - **File map.** Scans the project's working folder and tags each file with topics and the people it mentions. If the main folder (e.g. a network drive) can't be reached, it falls back to a mirror copy.
 - **Topics and keywords.** One list of topics, each with keywords, tags files, mail and people across the board.
 - **Milestones and activities** (optional). Dates, owners, people, dependencies and a timeline. Each activity has a **thread** that gathers the mail conversations, files and tasks that belong to it, matched by keywords, people and topics.
+- **Automation that you set up in plain settings** (Setup → 8 · Automation):
+  - **Types of work.** Each has a few words that recognise it and a checklist of the steps people forget. New cards get a type by themselves, and a card shows its checklist and the **earlier work like it** that you finished before.
+  - **Reference numbers.** Patterns for your order, invoice or contract numbers. They tie tasks, files, mail and your lists together.
+  - **Your own lists.** Point it at your trackers and registers (CSV, Excel, JSON) and they become searchable.
+  - **New files in the working folder.** After each scan, new and changed files are matched to the mail they came with (same attachment, or an earlier version of it), the person who saved them and the task they belong to. Only files nothing explains are flagged for a look; lab data, images and routine folders are counted, not flagged. Optionally a task is made for each.
+  - **Waiting on someone.** Mark a card as waiting on a contact. The board tells you when it's time to chase, and when a reply from that person on the same subject seems to have arrived.
+  - **Cards put off again and again.** After a card has moved to a later day a set number of times, the board asks you to decide once: do it first thing, hand it over, or drop it.
+  - **Prepare tomorrow.** One button builds a prompt with tomorrow's cards, their checklists and the closest earlier work, for Claude to prepare the first step of each.
+- **Search.** One search across tasks (finished ones too), people, files, mail subjects, activities, milestones, your lists and new files.
 - **Excel export, backups and change history.** You can go back to any of the last 60 changes.
 
 It uses only Python's standard library: no `pip install`, no database and no build step.
@@ -78,9 +87,26 @@ Every push to `main` now redeploys automatically. Without a password hash, the s
 | .eml / .mbox folder | anywhere | Point to a folder of saved messages or `.mbox` archives (e.g. a Google Takeout export). |
 | Calendar link (ICS) | anywhere | Outlook: *Settings → Calendar → Shared calendars → Publish a calendar*. Google: *Settings → Integrate calendar → Secret address in iCal format*. |
 
-Only headers are kept: sender, recipients, date and subject. Meeting invitations are parsed for reminders. Message bodies are not stored.
+Only headers are kept: sender, recipients, date, subject and the names of attached files (to match files that later appear in the working folder). Meeting invitations are parsed for reminders. Message bodies and attachment contents are not stored.
 
 Meeting reminders and your own reminders appear while the board is open in a browser tab. Click **Allow desktop notifications** under Setup to get them even when the tab is in the background.
+
+## Automation
+
+Everything is set under **Setup → 8 · Automation**, with no code:
+
+| Setting | What it does |
+|---|---|
+| Types of work | Name, words that recognise it, and a checklist (one step per line). New cards get a type from their title and notes; you can change or clear it on the card. |
+| Reference numbers | A name and a regular expression, e.g. `\bPO[- ]?\d{5,}\b`. **Test** shows what a pattern finds in a sample text. |
+| Your lists | A name and a file: `.csv`, `.tsv`, `.xlsx` (first sheet), `.json` or `.jsonl`, by full path or relative to the working folder. Read again at every scan and with **Save and run now**. |
+| Routine folders and file types | Words in a folder path (e.g. *raw data*, *results*) and file types (e.g. *png, csv*) whose new files are counted, not flagged. |
+| Your names as Office records them | So your own uploads with no mail behind them are flagged too: an upload can be your way of saying "deal with this". |
+| Make a task for each file nobody explained | Adds a card to Later for each one, marked as made by Stellar PM. |
+| Chase people after | Default working days before a card that waits on someone is due for a reminder (each card can set its own). |
+| Ask me to decide after a card is put off | How many moves to a later column or day before the board asks. |
+
+New files are sorted when the working folder is **rescanned**: the first scan only builds the map, and later scans show what arrived. On the **Files** page, give a file one line saying what it is (it's then marked as looked at and becomes searchable), make a task from it, or open it. Stellar PM never moves, renames or deletes anything in the working folder.
 
 ## Filling in contacts with Claude
 
@@ -122,6 +148,7 @@ python -m unittest discover -s tests -v
 | `claude_assist.py` | Prompt building, reply parsing and optional API call |
 | `importer.py` | Merges a setup file (topics, contacts, milestones, activities, tasks, reminders) by name |
 | `threads.py` | Activity threads: matching mail conversations, files and tasks |
+| `automation.py` | Types of work, reference numbers, your lists, search, new-file sorting, follow-ups, put-off cards, earlier work and the prepare-tomorrow prompt |
 | `reminders.py` | Reminder schedules, shared by the board and the desktop program |
 | `stellar_reminders.pyw`, `outlook_upcoming.ps1` | Desktop reminders: shooting star, own reminders, Outlook / calendar-link / invitation meetings |
 | `stellar_pm.pyw`, `stellar_pm.ico` | The desktop app window the shortcut opens |

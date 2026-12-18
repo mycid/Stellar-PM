@@ -78,3 +78,18 @@ Import it, then open **Activities → (an activity) → Thread**. If a thread mi
 - **Each week:** press **Read mail** and **Rescan**, add new people from **Contacts → From mail**, and check the threads of the active activities.
 
 The setup file can also include reminders, for example a weekly timesheet. See the template.
+
+## Types of work, reference numbers and your lists
+
+Once topics and activities are in, ask Claude for the automation settings too:
+
+```text
+Here is my project's task list and file map (sheets "Tasks" and "File map").
+1. Propose 5-10 types of work that cover most tasks (e.g. Payments, Contracts, Travel), each with 3-8 words
+   that recognise it and a short checklist of the steps people tend to forget, one per line.
+2. List the kinds of reference numbers you see (order, invoice, contract numbers) with a regular expression for each.
+3. Name the files in the map that are lists or trackers (registers, order lists, indicator trackers) worth searching.
+Answer with only a JSON file with "work_types", "ref_patterns" and "lists", in the format of web/setup-template.json.
+```
+
+Import it, check the result under **Setup → 8 · Automation**, and press **Save and run now**.

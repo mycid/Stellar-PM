@@ -92,10 +92,12 @@ def project_workbook(doc, filemap=None, people=None):
     sheets = []
     m = s["modules"]
     if m.get("tasks"):
-        sheets.append(("Tasks", ["Title", "Column", "Priority", "Kind", "Date", "Time", "Topics", "Contacts", "Activity", "Milestone", "Notes", "Done at"],
+        sheets.append(("Tasks", ["Title", "Column", "Priority", "Kind", "Date", "Time", "Topics", "Contacts", "Activity", "Milestone", "Notes", "Done at",
+                                 "Type of work", "References", "Waiting on", "Waiting since", "Times put off"],
                        [[t["title"], t["column"], t["priority"], t["kind"], t["date"], t["time"], "; ".join(t["topics"]),
                          names(t["contacts"], contacts), acts.get(t.get("activity"), ""), mss.get(t.get("milestone"), ""),
-                         t["notes"], t.get("done_at", "")]
+                         t["notes"], t.get("done_at", ""), t.get("work_type", ""), "; ".join(t.get("refs") or []),
+                         contacts.get(t.get("waiting_on"), ""), t.get("waiting_since", ""), t.get("postponed", 0)]
                         for t in sorted(doc["tasks"], key=lambda t: ("today tomorrow later done".split().index(t["column"]), t["order"]))]))
     if m.get("contacts"):
         fields = s["contact_fields"]

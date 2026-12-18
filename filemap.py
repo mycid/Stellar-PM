@@ -65,6 +65,19 @@ def _ooxml_text(path):
     return " ".join(out)[:MAX_READ]
 
 
+def saved_by(path):
+    """Who last saved an Office file (docProps/core.xml lastModifiedBy, else its creator), or ''."""
+    if os.path.splitext(path)[1].lower() not in OOXML_EXT:
+        return ""
+    try:
+        with zipfile.ZipFile(path) as z:
+            root = ET.fromstring(z.read("docProps/core.xml"))
+    except (KeyError, zipfile.BadZipFile, OSError, ET.ParseError, RuntimeError):
+        return ""
+    found = {el.tag.rsplit("}", 1)[-1]: (el.text or "").strip() for el in root}
+    return (found.get("lastModifiedBy") or found.get("creator") or "")[:120]
+
+
 def _plain_text(path):
     try:
         with open(path, "rb") as f:
@@ -152,6 +165,7 @@ def scan(workdir, topics, contacts=None, ignore_dirs=(), read_contents=True):
                 "topics": tag_text(blob, ct),
                 "contacts": [cid for cid, rx in cc if rx.search(blob)],
                 "read": bool(text),
+                "saved_by": saved_by(full) if read_contents else "",
             })
         if truncated:
             break
