@@ -17,6 +17,8 @@ import tempfile
 import threading
 import uuid
 
+import automation as au
+
 LOCK = threading.RLock()
 KEEP_SNAPSHOTS = 60
 
@@ -79,6 +81,7 @@ def default_project():
             "calendar": {"ics_url": ""},
             "reminder_minutes": 5,
             "ignore_dirs": [".git", "node_modules", "__pycache__", "$RECYCLE.BIN", "System Volume Information"],
+            "automation": copy.deepcopy(au.DEFAULT_AUTOMATION),
         },
         "tasks": [], "contacts": [], "milestones": [], "activities": [], "links": [], "reminders": [],
     }
@@ -158,6 +161,18 @@ def clean_item(kind, item, settings):
                    done_at=_s(item.get("done_at"), 20) if col == "done" else "")
         if col == "done" and not out["done_at"]:
             out["done_at"] = now_iso()
+        # automation fields: a new task without a work type or references gets them from its words
+        auto = au.settings_of(settings)
+        text = title + " " + out["notes"]
+        out["work_type"] = _s(item.get("work_type"), 60) if "work_type" in item else au.classify(auto["work_types"], text)
+        out["refs"] = _list(item.get("refs"), 10) if "refs" in item else au.refs(auto["ref_patterns"], text)
+        out["waiting_on"] = _s(item.get("waiting_on"), 40)
+        out["waiting_since"] = _date(item.get("waiting_since")) if out["waiting_on"] else ""
+        if out["waiting_on"] and not out["waiting_since"]:
+            out["waiting_since"] = dt.date.today().isoformat()
+        fd = item.get("follow_days")
+        out["follow_days"] = max(1, min(30, int(fd))) if str(fd or "").strip().isdigit() else 0
+        out["postponed"] = max(0, int(item.get("postponed") or 0))
     elif kind == "contacts":
         name = _s(item.get("name"), 200)
         if not name:
@@ -291,6 +306,11 @@ def clean_settings(new, old):
         s["calendar"]["ics_url"] = url
     if isinstance(new.get("ignore_dirs"), list):
         s["ignore_dirs"] = _list(new["ignore_dirs"], 50)
+    if isinstance(new.get("automation"), dict):
+        try:
+            s["automation"] = au.clean(new["automation"], s.get("automation"))
+        except ValueError as ex:
+            raise StoreError(str(ex)) from None
     return s
 
 
@@ -302,6 +322,8 @@ class Store:
         self.snap_dir = os.path.join(self.dir, "snapshots")
         self.files_path = os.path.join(self.dir, "filemap.json")
         self.mail_path = os.path.join(self.dir, "mail.json")
+        self.arrivals_path = os.path.join(self.dir, "arrivals.json")
+        self.lists_path = os.path.join(self.dir, "lists.json")
         with LOCK:
             os.makedirs(self.snap_dir, exist_ok=True)
             if not os.path.exists(self.path):
@@ -322,6 +344,7 @@ class Store:
         doc["settings"].setdefault("calendar", {"ics_url": ""})
         for k, v in base["settings"]["email"].items():
             doc["settings"]["email"].setdefault(k, v)
+        doc["settings"]["automation"] = au.settings_of(doc["settings"])
         return doc
 
     # -- reading
@@ -372,6 +395,9 @@ class Store:
             clean = clean_item(kind, item, doc["settings"])
             items = doc[kind]
             idx = next((i for i, x in enumerate(items) if x["id"] == clean["id"]), None)
+            if kind == "tasks" and idx is not None:
+                clean["postponed"] = au.postponed(items[idx], clean) if "postponed" not in item or \
+                    int(item.get("postponed") or 0) == int(items[idx].get("postponed") or 0) else clean["postponed"]
             if idx is None:
                 items.append(clean)
                 what = f"Added {kind[:-1]} '{clean.get('title') or clean.get('name') or clean['id']}'"
@@ -392,6 +418,12 @@ class Store:
             doc = copy.deepcopy(self.doc)
             existing = {x["id"]: i for i, x in enumerate(doc[kind])}
             cleaned = [clean_item(kind, it, doc["settings"]) for it in items]
+            if kind == "tasks":
+                for c, raw in zip(cleaned, items):
+                    if c["id"] in existing:
+                        old = doc[kind][existing[c["id"]]]
+                        if "postponed" not in raw or int(raw.get("postponed") or 0) == int(old.get("postponed") or 0):
+                            c["postponed"] = au.postponed(old, c)
             for c in cleaned:
                 if c["id"] in existing:
                     doc[kind][existing[c["id"]]] = c
@@ -468,6 +500,22 @@ class Store:
     def save_mail(self, data):
         with LOCK:
             _atomic_write(self.mail_path, data)
+
+    def arrivals(self):
+        with LOCK:
+            return _read(self.arrivals_path, {"cards": []})
+
+    def save_arrivals(self, data):
+        with LOCK:
+            _atomic_write(self.arrivals_path, data)
+
+    def lists(self):
+        with LOCK:
+            return _read(self.lists_path, {"indexed_at": None, "lists": []})
+
+    def save_lists(self, data):
+        with LOCK:
+            _atomic_write(self.lists_path, data)
 
 
 class Conflict(StoreError):

@@ -162,7 +162,18 @@ table.t tr.click{cursor:pointer}
 .editor-row{display:grid;grid-template-columns:150px 1fr 54px 36px;gap:8px;align-items:center;margin-bottom:6px}
 .editor-row.fields{grid-template-columns:1fr 130px 1fr 36px}
 .editor-row input[type=color]{width:54px;height:38px;border:1px solid var(--line2);border-radius:9px;background:#071121;padding:3px}
-@media (max-width:760px){.editor-row,.editor-row.fields{grid-template-columns:1fr 1fr}}
+.editor-row.wt{grid-template-columns:170px 1fr 1.2fr 36px;align-items:start}
+.editor-row.wt textarea{min-height:0;height:auto;resize:vertical;line-height:1.45}
+.editor-row.ref{grid-template-columns:200px 1fr 36px}
+.editor-row.lst{grid-template-columns:200px 1fr 220px 36px}
+.file.wrap{flex-wrap:wrap;align-items:flex-start}
+.file.wrap .nm{white-space:normal;flex:1 1 320px}
+.file.hit{cursor:pointer}
+.file.hit:hover{background:rgba(255,255,255,.04)}
+.file .ext.kind{width:82px}
+.arr-act{display:flex;gap:6px;align-items:center;flex:0 1 440px}
+.arr-act input{min-width:180px}
+@media (max-width:760px){.editor-row,.editor-row.fields,.editor-row.wt,.editor-row.ref,.editor-row.lst{grid-template-columns:1fr 1fr}}
 .toggles{display:flex;gap:16px;flex-wrap:wrap}
 .toggles label{display:inline-flex;align-items:center;gap:7px}
 .statusline{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mute)}

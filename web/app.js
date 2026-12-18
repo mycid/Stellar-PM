@@ -28,7 +28,7 @@ async function api(path, {method = "GET", body, raw} = {}) {
   return j;
 }
 function absorb(j) {
-  for (const k of ["doc", "features", "filemap", "mail", "user", "today"]) if (k in j) S[k] = j[k];
+  for (const k of ["doc", "features", "filemap", "mail", "user", "today", "auto"]) if (k in j) S[k] = j[k];
 }
 function toast(msg, err) {
   const t = document.createElement("div");
@@ -80,7 +80,7 @@ const contactOpts = () => S.doc.contacts.slice().sort((a, b) => a.name.localeCom
 
 // ------------------------------------------------------------------ shell
 const VIEWS = [
-  ["today", "To-do", "tasks"], ["reminders", "Reminders", "tasks"], ["contacts", "Contacts", "contacts"], ["network", "Network", "network"],
+  ["today", "To-do", "tasks"], ["search", "Search", null], ["reminders", "Reminders", "tasks"], ["contacts", "Contacts", "contacts"], ["network", "Network", "network"],
   ["files", "Files", "files"], ["milestones", "Milestones", "milestones"], ["activities", "Activities", "activities"],
   ["setup", "Setup", null],
 ];
@@ -95,7 +95,7 @@ function render() {
   $("#who").textContent = S.features.local ? "Local mode" : (S.user ? `Signed in as ${S.user}` : "");
   $("#logout").hidden = !!S.features.local;
   const main = $("#main");
-  const fn = {today: viewToday, reminders: viewReminders, contacts: viewContacts, network: viewNetwork, files: viewFiles,
+  const fn = {today: viewToday, search: viewSearch, reminders: viewReminders, contacts: viewContacts, network: viewNetwork, files: viewFiles,
               milestones: viewMilestones, activities: viewActivities, setup: viewSetup}[S.view];
   main.innerHTML = "";
   fn(main);
@@ -117,16 +117,20 @@ function viewToday(main) {
       <div class="spacer"></div>
       <div class="chips"><button class="chip" data-mode="board" aria-pressed="${S.todayMode === "board"}">Board</button>
       <button class="chip" data-mode="calendar" aria-pressed="${S.todayMode === "calendar"}">Calendar</button></div>
-      <button class="btn" id="newTask">+ Task</button><button class="btn" id="newMeeting">+ Meeting</button><button class="btn" id="newRem">+ Reminder</button></div>
+      <button class="btn" id="newTask">+ Task</button><button class="btn" id="newMeeting">+ Meeting</button><button class="btn" id="newRem">+ Reminder</button>
+      <button class="btn ghost" id="prepTomorrow" title="Ask Claude to prepare the first step of each card in Tomorrow">Prepare tomorrow</button></div>
     ${lastStart !== S.today && tomorrowCount ? `<div class="banner"><span>New day. Move the ${tomorrowCount} card${tomorrowCount > 1 ? "s" : ""} in <b>Tomorrow</b> to <b>Today</b>?</span>
       <button class="btn small primary" id="startDay">Move to Today</button><button class="btn small ghost" id="skipDay">Not now</button></div>` : ""}
     ${S.eventsError ? `<div class="banner err">${esc(S.eventsError)}</div>` : ""}
+    ${autoBanners()}
     ${meetingsToday.length ? `<div class="banner ok"><b>Today:</b> ${meetingsToday.map(e => `${esc(e.start.slice(11, 16))} ${esc(e.title)}`).join(" · ")}</div>` : ""}
     <div id="todayBody"></div>`;
   $$(".chip[data-mode]", main).forEach(b => b.onclick = () => { S.todayMode = b.dataset.mode; render(); });
   $("#newTask").onclick = () => taskDialog({column: "today"});
   $("#newMeeting").onclick = () => taskDialog({column: "today", kind: "meeting", date: S.today});
   $("#newRem").onclick = () => reminderDialog({});
+  $("#prepTomorrow").onclick = prepDialog;
+  wireAutoBanners(main);
   const sd = $("#startDay");
   if (sd) sd.onclick = () => act(async () => {
     const moved = tasks.filter(t => t.column === "tomorrow").sort((a, b) => a.order - b.order);
@@ -157,7 +161,8 @@ function viewToday(main) {
   wireCards(body);
 }
 function card(t) {
-  const sub = [t.kind === "meeting" ? "Meeting" : "", t.date ? fmtDate(t.date) : "", t.time || "",
+  const sub = [t.kind === "meeting" ? "Meeting" : "", t.date ? fmtDate(t.date) : "", t.time || "", t.work_type || "",
+               t.waiting_on ? "waiting on " + ((byId("contacts", t.waiting_on) || {}).name || "someone") : "",
                ...(t.topics || []).slice(0, 2)].filter(Boolean).join(" · ");
   return `<div class="card p-${t.priority}${t.kind === "meeting" ? " meeting" : ""}" data-id="${t.id}">
     <span class="grip" title="Drag to move">⋮⋮</span>
@@ -244,10 +249,20 @@ function taskDialog(t) {
       ${mod("activities") ? `<div><label class="f">Activity</label><select name="activity">${opts(S.doc.activities.map(a => [a.id, a.title]), t.activity, "—")}</select></div>` : ""}
       ${mod("milestones") ? `<div><label class="f">Milestone</label><select name="milestone">${opts(S.doc.milestones.map(m => [m.id, m.title]), t.milestone, "—")}</select></div>` : ""}
     </div>
+    <div class="grid2">
+      <div><label class="f">Type of work</label><select name="work_type">${opts(auto().work_types.map(w => [w.name, w.name]), t.work_type || "", "—")}</select></div>
+      <div><label class="f">Reference numbers <small>(order, invoice, contract…)</small></label><input name="refs" value="${esc((t.refs || []).join(", "))}"></div>
+    </div>
+    ${mod("contacts") && S.doc.contacts.length ? `<div class="grid3">
+      <div><label class="f">Waiting on</label><select name="waiting_on">${opts(contactOpts(), t.waiting_on || "", "nobody")}</select></div>
+      <div><label class="f">Since</label><input type="date" name="waiting_since" value="${esc(t.waiting_since || "")}"></div>
+      <div><label class="f">Chase after <small>(working days)</small></label><input type="number" min="1" max="30" name="follow_days" placeholder="${auto().follow_up_days}" value="${t.follow_days || ""}"></div></div>` : ""}
     <label class="f">Notes</label><textarea name="notes">${esc(t.notes || "")}</textarea>
+    <div id="taskHelp"></div>
     <div class="actions">${isNew ? "" : `<button class="btn danger left" value="delete" formnovalidate>Delete</button>`}
       <button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="save">Save</button></div>`);
   const f = $("form", d);
+  if (!isNew) loadTaskHelp(t, $("#taskHelp", d));
   f.addEventListener("submit", e => {
     const v = e.submitter && e.submitter.value;
     if (v === "delete") { if (confirm("Delete this card?")) act(() => api("/api/items/tasks/delete", {method: "POST", body: {id: t.id}}), "Deleted"); else e.preventDefault(); return; }
@@ -256,7 +271,11 @@ function taskDialog(t) {
     const item = {...t, title: fd.get("title"), kind: fd.get("kind"), column: fd.get("column"), priority: fd.get("priority"),
                   date: fd.get("date"), time: fd.get("time"), end_time: fd.get("end_time"), notes: fd.get("notes"),
                   topics: picked(f, "topics"), contacts: picked(f, "contacts"),
-                  activity: fd.get("activity") || "", milestone: fd.get("milestone") || ""};
+                  activity: fd.get("activity") || "", milestone: fd.get("milestone") || "",
+                  work_type: fd.get("work_type") || "", refs: (fd.get("refs") || "").split(",").map(x => x.trim()).filter(Boolean),
+                  waiting_on: fd.get("waiting_on") || "", waiting_since: fd.get("waiting_since") || "", follow_days: fd.get("follow_days") || ""};
+    if (isNew && !item.work_type) delete item.work_type;
+    if (isNew && !item.refs.length) delete item.refs;
     if (isNew) {
       const col = S.doc.tasks.filter(x => x.column === item.column);
       item.order = col.length ? Math.max(...col.map(x => x.order)) + 1 : 1;
@@ -825,11 +844,12 @@ async function viewFiles(main) {
       <span class="statusline"><span class="dot ${status === "primary" ? "ok" : status === "mirror" ? "warn" : "bad"}"></span>
       ${!wd.primary && !wd.mirror ? "No working folder set (Setup)." : status === "primary" ? "Working folder reachable" : status === "mirror" ? "Working folder not reachable, using the mirror" : esc(status || "")}</span>
       ${fmap.scanned_at ? `· last scan ${esc(fmap.scanned_at)} of ${esc(fmap.root || "")} · ${fmap.count} files${fmap.truncated ? " (stopped early: very large folder)" : ""}` : ""}</div>
-    <div id="fileBody"><div class="empty">Loading…</div></div>`;
+    <div id="arrBody"></div><div id="fileBody"><div class="empty">Loading…</div></div>`;
   $("#scan").onclick = () => busy("Scanning the folder…", () => act(() => api("/api/scan", {method: "POST", body: {}}), r => `Scanned ${r.filemap.count} files`)).then(() => { S.files = null; });
   if (!fmap.scanned_at) { $("#fileBody").innerHTML = `<div class="panel empty">No scan yet. Set the working folder under Setup, then press Scan folder. Files on a hosted server can only be scanned if the folder exists on that server.</div>`; return; }
   if (!S.files || S.files.scanned_at !== fmap.scanned_at) S.files = await api("/api/files");
   drawFiles();
+  drawArrivals();
 }
 function drawFiles() {
   const body = $("#fileBody"); if (!body) return;
@@ -1055,10 +1075,12 @@ function viewSetup(main) {
       <label class="f" style="margin-top:16px">Import a setup file <small>(adds topics, contacts, milestones, activities, tasks and reminders without removing anything; see SETUP_WITH_CLAUDE.md)</small></label>
       <div class="row"><label class="btn" style="cursor:pointer">Import setup file…<input type="file" accept=".json,application/json" id="importFile" hidden></label>
         <a class="btn ghost" href="/setup-template.json" download>Download template</a></div><div id="importReport"></div></section>
+    ${automationSection()}
     ${first ? `<div class="row"><button class="btn primary" id="finish">Finish setup and open the board</button></div>` : ""}
     <p class="small muted">Stellar PM ${esc(F.version || "")} · ${F.local ? "local mode (only this computer)" : "shared mode (sign-in required)"}${F.claude_api ? " · Claude API connected" : ""}</p>
     </div>`;
   const saveSet = (body, msg) => act(() => api("/api/settings", {method: "POST", body}), msg || "Saved");
+  wireAutomation(main);
   $("#saveProject").onclick = () => saveSet({project_name: $("#pName").value, owner: $("#pOwner").value, owner_email: $("#pOwnerEmail").value,
     modules: Object.fromEntries($$("[data-mod]").map(c => [c.dataset.mod, c.checked]))});
   const wd = () => ({workdir: {primary: $("#wdP").value, mirror: $("#wdM").value}, ignore_dirs: $("#wdIgnore").value.split(",").map(x => x.trim()).filter(Boolean)});
@@ -1121,6 +1143,187 @@ function fieldRow(f) {
     <select class="ftype">${opts([["text", "Text"], ["email", "Email"], ["phone", "Phone"], ["url", "Web link"], ["date", "Date"], ["number", "Number"], ["select", "Choice list"], ["longtext", "Long text"]], f.type)}</select>
     <input class="fopts" placeholder="Choices, separated by commas" value="${esc((f.options || []).join(", "))}"${f.type === "select" ? "" : " disabled"}>
     <button class="btn small ghost" data-remove title="Remove">✕</button></div>`;
+}
+
+// ------------------------------------------------------------------ AUTOMATION (follow-ups, stalled cards, new files, search)
+const auto = () => settings().automation || {work_types: [], ref_patterns: [], lists: [], arrivals: {}, follow_up_days: 3, roll_limit: 3};
+function autoBanners() {
+  const A = S.auto || {}, fu = A.followups || {due: [], answered: []}, out = [];
+  if (fu.answered.length) out.push(`<div class="banner ok" style="display:block"><b>Looks answered:</b>${fu.answered.slice(0, 5).map(x =>
+    `<div class="row" style="margin-top:6px"><span>${esc(x.who)} wrote “${esc(x.reply.subject)}” (${esc(x.reply.date.slice(0, 10))}) · <a href="#" data-open="${x.task}">${esc(x.title)}</a></span>
+     <button class="btn small" data-stopwait="${x.task}">Stop waiting</button></div>`).join("")}</div>`);
+  if (fu.due.length) out.push(`<div class="banner" style="display:block"><b>Time to chase:</b>${fu.due.slice(0, 6).map(x =>
+    `<div class="row" style="margin-top:6px"><span>${esc(x.who)} about <a href="#" data-open="${x.task}">${esc(x.title)}</a> · waiting since ${esc(fmtDate(x.since))}</span>
+     <button class="btn small ghost" data-chased="${x.task}" title="Restart the wait from today">Chased today</button></div>`).join("")}</div>`);
+  if ((A.stalled || []).length) out.push(`<div class="banner err" style="display:block"><b>Put off again and again.</b> Decide once: do it first thing, hand it over, or drop it.${A.stalled.slice(0, 3).map(x =>
+    `<div class="row" style="margin-top:6px"><span><a href="#" data-open="${x.task}">${esc(x.title)}</a> · moved ${x.times} times</span>
+     <button class="btn small primary" data-first="${x.task}">First thing</button><button class="btn small" data-open="${x.task}">Hand over…</button>
+     <button class="btn small ghost" data-drop="${x.task}">Drop</button><button class="btn small ghost" data-keep="${x.task}" title="Reset the count">Keep as is</button></div>`).join("")}</div>`);
+  if (A.look && mod("files")) out.push(`<div class="banner"><span>${A.look} new file${A.look > 1 ? "s" : ""} in the working folder ${A.look > 1 ? "need" : "needs"} a look: no mail or task explains ${A.look > 1 ? "them" : "it"}.</span><button class="btn small" data-gofiles>Show</button></div>`);
+  return out.join("");
+}
+function wireAutoBanners(root) {
+  const T = id => byId("tasks", id);
+  $$("[data-open]", root).forEach(a => a.onclick = e => { e.preventDefault(); const t = T(a.dataset.open); if (t) taskDialog(t); });
+  $$("[data-stopwait]", root).forEach(b => b.onclick = () => saveTask(T(b.dataset.stopwait), {waiting_on: "", waiting_since: ""}, "No longer waiting"));
+  $$("[data-chased]", root).forEach(b => b.onclick = () => saveTask(T(b.dataset.chased), {waiting_since: S.today}, "The wait starts again today"));
+  $$("[data-first]", root).forEach(b => b.onclick = () => {
+    const top = Math.min(1, ...S.doc.tasks.filter(t => t.column === "today").map(t => t.order));
+    saveTask(T(b.dataset.first), {column: "today", order: top - 1, priority: "high", postponed: 0}, "Top of Today");
+  });
+  $$("[data-keep]", root).forEach(b => b.onclick = () => saveTask(T(b.dataset.keep), {postponed: 0}, "Count reset"));
+  $$("[data-drop]", root).forEach(b => b.onclick = () => {
+    const t = T(b.dataset.drop);
+    if (confirm(`Drop “${t.title}”? It moves to Done with a note, so it stays searchable.`))
+      saveTask(t, {column: "done", notes: (t.notes ? t.notes + "\n" : "") + `Dropped ${S.today}.`, postponed: 0}, "Dropped");
+  });
+  const g = $("[data-gofiles]", root); if (g) g.onclick = () => { S.view = "files"; render(); };
+}
+async function loadTaskHelp(t, box) {
+  try {
+    const r = await api(`/api/precedents/${t.id}`);
+    if (!box.isConnected) return;
+    box.innerHTML = (r.checklist.length ? `<label class="f">Checklist for ${esc(t.work_type)}</label><ul class="small" style="margin:4px 0 0 18px">${r.checklist.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : "") +
+      (r.precedents.length ? `<label class="f">Earlier work like this</label>${r.precedents.map(p => `<div class="small" style="margin-top:4px"><a href="#" data-prec="${p.id}">${esc(p.title)}</a>
+        <span class="muted">· done ${esc((p.done_at || "").slice(0, 10))}${p.work_type ? " · " + esc(p.work_type) : ""}</span>${p.notes ? `<div class="muted">${esc(p.notes)}</div>` : ""}</div>`).join("")}` : "");
+    $$("[data-prec]", box).forEach(a => a.onclick = e => { e.preventDefault(); const p = byId("tasks", a.dataset.prec); if (p) { box.closest("dialog").close(); taskDialog(p); } });
+  } catch (e) { /* the card still opens without help */ }
+}
+function prepDialog() {
+  if (!S.doc.tasks.some(t => t.column === "tomorrow")) return toast("There are no cards in Tomorrow.", true);
+  const d = dialog(`<h2>Prepare tomorrow</h2>
+    <p class="muted small">Claude gets tomorrow's cards with their notes, checklists and the closest earlier work, and prepares the first step of each: a draft, or what you need in front of you to decide. Nothing is sent or saved.
+    ${S.features.claude_api ? "" : "Copy the prompt into Claude."}</p>
+    <div class="row"><button class="btn" type="button" id="pcopy">Copy prompt</button>${S.features.claude_api ? `<button class="btn primary" type="button" id="pask">Ask Claude now</button>` : ""}</div>
+    <textarea id="pout" style="min-height:240px;margin-top:10px" placeholder="The prompt or Claude's answer appears here"></textarea>
+    <div class="actions"><button class="btn ghost" value="cancel">Close</button></div>`, {wide: true});
+  $("#pcopy", d).onclick = async () => { try { const r = await api("/api/claude/prep", {method: "POST", body: {}}); $("#pout", d).value = r.prompt;
+    navigator.clipboard.writeText(r.prompt).then(() => toast("Prompt copied. Paste it into Claude."), () => toast("Copy the prompt from the box.")); } catch (e) { toast(e.message, true); } };
+  if ($("#pask", d)) $("#pask", d).onclick = async () => { try { const r = await busy("Asking Claude…", () => api("/api/claude/prep", {method: "POST", body: {ask: true}})); $("#pout", d).value = r.answer; }
+    catch (e) { toast(e.message, true); } };
+}
+const ARR_LABEL = {look: "Needs a look", linked: "Explained", reviewed: "Looked at", moved: "Moved", routine: "Routine"};
+async function drawArrivals() {
+  const box = $("#arrBody"); if (!box) return;
+  let r; try { r = await api("/api/automation"); } catch (e) { return; }
+  S.autoView = r;
+  const cards = r.arrivals || [];
+  if (!cards.length) { box.innerHTML = ""; return; }
+  const show = S.arrFilter || "look";
+  const counts = {}; cards.forEach(c => counts[c.status] = (counts[c.status] || 0) + 1);
+  const list = cards.filter(c => show === "all" || c.status === show).slice(0, 200);
+  const tname = id => (byId("tasks", id) || {}).title;
+  box.innerHTML = `<section class="panel" style="margin-bottom:14px"><h2>New since earlier scans</h2>
+    <p class="hint">New and changed files, with who saved them, the mail they came with and the task they belong to. Only files that nothing explains need a look.</p>
+    <div class="chips" style="margin-bottom:8px">${["look", "linked", "reviewed", "moved", "routine", "all"].map(k => `<button class="chip" data-af="${k}" aria-pressed="${show === k}">${k === "all" ? "All" : ARR_LABEL[k]} ${k === "all" ? cards.length : counts[k] || 0}</button>`).join("")}</div>
+    ${list.map(c => `<div class="file wrap"><span class="ext">${esc(c.name.split(".").pop())}</span>
+      <span class="nm"><b>${esc(c.name)}</b><br><span class="small muted">${esc(c.folder || "(top level)")} · ${esc(c.change)} ${esc((c.modified || "").slice(0, 10))}${c.saved_by ? " · saved by " + esc(c.saved_by) : ""}${c.yours ? " · <b>your upload, no mail</b>" : ""}</span>
+      ${c.mail ? `<br><span class="small">Came with “${esc(c.mail.subject)}” from ${esc(c.mail.from)} (${esc(c.mail.date)}, ${esc(c.mail.how)})</span>` : ""}
+      ${(c.tasks || []).length ? `<br><span class="small">Task: ${c.tasks.map(t => esc(tname(t) || t)).join("; ")}</span>` : ""}
+      ${c.moved_from ? `<br><span class="small muted">from ${esc(c.moved_from)}</span>` : ""}</span>
+      <span class="arr-act"><input class="small" data-anote="${esc(c.path)}" placeholder="What is it? (one line)" value="${esc(c.note || "")}">
+      ${c.task_created ? `<span class="small muted">task made</span>` : `<button class="btn small" data-atask="${esc(c.path)}">Make task</button>`}
+      <button class="btn small ghost" data-aopen="${esc(c.path)}">Open</button></span></div>`).join("") || `<div class="empty">Nothing here.</div>`}</section>`;
+  $$(".chip[data-af]", box).forEach(b => b.onclick = () => { S.arrFilter = b.dataset.af; drawArrivals(); });
+  $$("[data-anote]", box).forEach(i => i.onchange = () => act(() => api("/api/arrivals/note", {method: "POST", body: {path: i.dataset.anote, note: i.value}}), "Saved").then(drawArrivals));
+  $$("[data-atask]", box).forEach(b => b.onclick = () => act(() => api("/api/arrivals/task", {method: "POST", body: {path: b.dataset.atask}}), "Task added to Later").then(drawArrivals));
+  $$("[data-aopen]", box).forEach(b => b.onclick = () => api("/api/open", {method: "POST", body: {path: b.dataset.aopen}}).catch(e => toast(e.message, true)));
+}
+const SEARCH_KINDS = [["task", "Tasks"], ["contact", "People"], ["file", "Files"], ["mail", "Mail"], ["list", "Your lists"], ["activity", "Activities"], ["milestone", "Milestones"], ["arrival", "New files"]];
+function viewSearch(main) {
+  main.innerHTML = `<div class="viewhead"><div><h1>Search</h1><p>One search across tasks (finished ones too), people, files, mail subjects, activities and your own lists. Every word must match.</p></div></div>
+    <div class="row" style="margin-bottom:10px"><input type="search" id="sq" placeholder="e.g. invoice PO12345, a name, a file" value="${esc(S.searchQ || "")}" style="max-width:420px">
+    <div class="chips">${SEARCH_KINDS.map(([k, l]) => `<button class="chip" data-sk="${k}" aria-pressed="${(S.searchKinds || []).includes(k)}">${l}</button>`).join("")}</div></div>
+    <div id="sres" class="panel"><div class="empty">Type to search.</div></div>`;
+  const run = async () => {
+    const q = $("#sq").value.trim(); S.searchQ = q;
+    if (!q) { $("#sres").innerHTML = `<div class="empty">Type to search.</div>`; return; }
+    try {
+      const r = await api(`/api/search?q=${encodeURIComponent(q)}&in=${(S.searchKinds || []).join(",")}`);
+      if (S.searchQ !== q || !$("#sres")) return;
+      const label = Object.fromEntries(SEARCH_KINDS);
+      $("#sres").innerHTML = r.results.length ? r.results.map((h, i) => `<div class="file wrap hit" data-hit="${i}"><span class="ext kind">${esc(label[h.kind] || h.kind)}</span>
+        <span class="nm"><b>${esc(h.title)}</b><br><span class="small muted">${esc(h.sub)}</span></span></div>`).join("") + (r.results.length >= 150 ? `<p class="small muted">First 150 results. Add a word to narrow it down.</p>` : "")
+        : `<div class="empty">Nothing found.</div>`;
+      $$("[data-hit]", $("#sres")).forEach(el => el.onclick = () => openHit(r.results[+el.dataset.hit]));
+    } catch (e) { toast(e.message, true); }
+  };
+  let timer; $("#sq").oninput = () => { clearTimeout(timer); timer = setTimeout(run, 250); };
+  $$(".chip[data-sk]", main).forEach(b => b.onclick = () => { const k = b.dataset.sk, set = new Set(S.searchKinds || []);
+    set.has(k) ? set.delete(k) : set.add(k); S.searchKinds = [...set]; b.setAttribute("aria-pressed", set.has(k)); run(); });
+  $("#sq").focus(); if (S.searchQ) run();
+}
+function openHit(h) {
+  if (h.kind === "task") { const t = byId("tasks", h.ref); if (t) taskDialog(t); }
+  else if (h.kind === "contact") { const c = byId("contacts", h.ref); if (c) contactDialog(c); }
+  else if (h.kind === "activity") { const a = byId("activities", h.ref); if (a) activityDialog(a); }
+  else if (h.kind === "milestone") { const m = byId("milestones", h.ref); if (m) milestoneDialog(m); }
+  else if (h.kind === "file" || h.kind === "arrival") api("/api/open", {method: "POST", body: {path: h.ref}}).then(() => toast("Opened"), e => toast(e.message, true));
+  else toast(h.kind === "mail" ? "Mail is searched by subject only; open it in your mail program." : `In your list “${h.sub}”.`);
+}
+function wtRow(w) {
+  return `<div class="editor-row wt"><input class="wname" placeholder="Type of work" value="${esc(w.name)}">
+    <input class="wkw" placeholder="Words that recognise it, separated by commas" value="${esc((w.keywords || []).join(", "))}">
+    <textarea class="wcl" placeholder="Checklist: one step per line" rows="${Math.max(1, (w.checklist || "").split("\n").length)}">${esc(w.checklist || "")}</textarea>
+    <button class="btn small ghost" data-remove title="Remove">✕</button></div>`;
+}
+function refRow(r) {
+  return `<div class="editor-row ref"><input class="rlabel" placeholder="Name, e.g. Purchase order" value="${esc(r.label)}">
+    <input class="rpat mono" placeholder="Pattern, e.g. \\bPO\\d{6}\\b" value="${esc(r.pattern)}"><button class="btn small ghost" data-remove title="Remove">✕</button></div>`;
+}
+function listRow(l) {
+  return `<div class="editor-row lst"><input class="lname" placeholder="Name, e.g. Purchase orders" value="${esc(l.name)}">
+    <input class="lpath" placeholder="File: .csv, .xlsx, .json (full path, or relative to the working folder)" value="${esc(l.path)}">
+    <input class="lwhat" placeholder="What it holds (optional)" value="${esc(l.what || "")}"><button class="btn small ghost" data-remove title="Remove">✕</button></div>`;
+}
+function automationSection() {
+  const A = auto(), ar = A.arrivals || {};
+  return `<section class="panel"><h2>8 · Automation</h2>
+    <p class="hint">How the board sorts work by itself. Types of work tag new tasks and bring up a checklist and earlier work like it. Reference numbers link files, mail and tasks. Your own lists become searchable. Files that appear in the working folder are matched to the mail they came with and to their tasks after each scan.</p>
+    <label class="f">Types of work</label><div id="wtypes">${A.work_types.map(wtRow).join("")}</div>
+    <div class="row" style="margin-top:6px"><button class="btn small" id="addWt">+ Type of work</button></div>
+    <label class="f" style="margin-top:14px">Reference numbers <small>(regular expressions; matched in titles, notes and file names)</small></label><div id="refpats">${A.ref_patterns.map(refRow).join("")}</div>
+    <div class="row" style="margin-top:6px"><button class="btn small" id="addRef">+ Pattern</button><input id="refTest" placeholder="Try a text, e.g. Invoice INV-2041 for PO123456" style="max-width:360px"><button class="btn small" id="refTry">Test</button><span class="small" id="refOut"></span></div>
+    <label class="f" style="margin-top:14px">Your lists <small>(trackers, order lists, registers; read again at every scan or Run now)</small></label><div id="ulists">${A.lists.map(listRow).join("")}</div>
+    <div class="row" style="margin-top:6px"><button class="btn small" id="addList">+ List</button><span class="small muted" id="listStatus"></span></div>
+    <label class="f" style="margin-top:14px">New files in the working folder</label>
+    <div class="grid2"><div><label class="f">Routine folders <small>(words in the folder path, e.g. raw data, results)</small></label><input id="arFolders" value="${esc((ar.routine_folders || []).join(", "))}"></div>
+      <div><label class="f">Routine file types</label><input id="arTypes" value="${esc((ar.routine_types || []).join(", "))}"></div>
+      <div><label class="f">Your names as Office records them <small>(your own uploads count too)</small></label><input id="arMine" value="${esc((ar.my_names || []).join(", "))}"></div>
+      <div><label class="f">&nbsp;</label><label class="small"><input type="checkbox" id="arTasks"${ar.auto_tasks ? " checked" : ""}> Make a task in Later for each file nobody explained</label></div></div>
+    <div class="grid2"><div><label class="f">Chase people after <small>(working days)</small></label><input type="number" id="fuDays" min="1" max="30" value="${A.follow_up_days}"></div>
+      <div><label class="f">Ask me to decide after a card is put off <small>(times)</small></label><input type="number" id="rollLim" min="2" max="20" value="${A.roll_limit}"></div></div>
+    <div class="row" style="margin-top:14px"><button class="btn primary" id="saveAuto">Save</button><button class="btn" id="runAuto">Save and run now</button>
+      <span class="small muted">Run now reads your lists again and tags tasks that have no type of work yet. New files are sorted at every folder scan.</span></div></section>`;
+}
+function wireAutomation(main) {
+  $("#addWt").onclick = () => $("#wtypes").insertAdjacentHTML("beforeend", wtRow({name: "", keywords: [], checklist: ""}));
+  $("#addRef").onclick = () => $("#refpats").insertAdjacentHTML("beforeend", refRow({label: "", pattern: ""}));
+  $("#addList").onclick = () => $("#ulists").insertAdjacentHTML("beforeend", listRow({name: "", path: "", what: ""}));
+  $("#refTry").onclick = async () => {
+    const pats = $$("#refpats .editor-row").map(r => $(".rpat", r).value).filter(Boolean);
+    const out = [];
+    for (const pattern of pats) { try { const r = await api("/api/automation/test", {method: "POST", body: {pattern, text: $("#refTest").value}}); out.push(...r.matches); } catch (e) { return ($("#refOut").textContent = e.message); } }
+    $("#refOut").textContent = out.length ? "Found: " + [...new Set(out)].join(", ") : "No match.";
+  };
+  const body = () => ({automation: {
+    work_types: $$("#wtypes .editor-row").map(r => ({name: $(".wname", r).value, keywords: $(".wkw", r).value, checklist: $(".wcl", r).value})).filter(w => w.name.trim()),
+    ref_patterns: $$("#refpats .editor-row").map(r => ({label: $(".rlabel", r).value, pattern: $(".rpat", r).value})).filter(p => p.label.trim() && p.pattern.trim()),
+    lists: $$("#ulists .editor-row").map(r => ({name: $(".lname", r).value, path: $(".lpath", r).value, what: $(".lwhat", r).value})).filter(l => l.name.trim() && l.path.trim()),
+    arrivals: {routine_folders: $("#arFolders").value, routine_types: $("#arTypes").value, my_names: $("#arMine").value, auto_tasks: $("#arTasks").checked},
+    follow_up_days: +$("#fuDays").value || 3, roll_limit: +$("#rollLim").value || 3}});
+  $("#saveAuto").onclick = () => act(() => api("/api/settings", {method: "POST", body: body()}), "Automation saved");
+  $("#runAuto").onclick = async () => {
+    try { await api("/api/settings", {method: "POST", body: body()}); } catch (e) { return toast(e.message, true); }
+    const r = await busy("Reading your lists and tagging tasks…", () => act(() => api("/api/automation/run", {method: "POST", body: {}}), "Done"));
+    if (r) showListStatus(r.automation);
+  };
+  api("/api/automation").then(showListStatus).catch(() => {});
+}
+function showListStatus(a) {
+  const el = $("#listStatus"); if (!el || !a) return;
+  el.innerHTML = (a.lists || []).map(l => l.error ? `<span style="color:var(--red)">${esc(l.name)}: ${esc(l.error)}</span>` : `${esc(l.name)}: ${l.rows} rows`).join(" · ") +
+    (a.indexed_at ? ` <span class="muted">(read ${esc(a.indexed_at)})</span>` : "");
 }
 
 // ------------------------------------------------------------------ start

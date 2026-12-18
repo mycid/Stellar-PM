@@ -46,10 +46,27 @@ def _date(value):
         return ""
 
 
-def _from_message(msg, mid):
+INLINE_IMAGE = re.compile(r"^(image\d+|outlook|logo)[^.]*\.(png|jpe?g|gif|bmp)$", re.I)
+
+
+def _attachment_names(msg):
+    """File names of a message's attachments (names only; contents are never read or kept)."""
+    names = []
+    try:
+        for part in msg.iter_attachments() if hasattr(msg, "iter_attachments") else []:
+            fn = part.get_filename()
+            if fn and not INLINE_IMAGE.match(fn) and fn not in names:
+                names.append(str(fn)[:200])
+    except Exception:
+        pass
+    return names[:30]
+
+
+def _from_message(msg, mid, attachments=None):
     frm = _addr_list(msg.get("From"))
     return {"id": mid, "date": _date(msg.get("Date")), "subject": str(msg.get("Subject") or "")[:300],
-            "from": frm[0] if frm else None, "to": _addr_list(msg.get("To")), "cc": _addr_list(msg.get("Cc"))}
+            "from": frm[0] if frm else None, "to": _addr_list(msg.get("To")), "cc": _addr_list(msg.get("Cc")),
+            "attachments": _attachment_names(msg) if attachments is None else attachments}
 
 
 def _invites(msg, owner_email=""):
@@ -110,7 +127,9 @@ def fetch_imap(cfg, password):
                     msg = email.message_from_bytes(raw, policy=email.policy.default)
                     num = meta.split()[0]
                     mid = (msg.get("Message-ID") or "").strip() or f"{folder}:{num.decode()}"
-                    messages.append(_from_message(msg, mid))
+                    names = [n.decode("utf-8", "replace") for n in re.findall(rb'"(?:FILENAME|NAME)" "([^"]+)"', meta, re.I)]
+                    names = [n for n in dict.fromkeys(names) if "." in n and not INLINE_IMAGE.match(n)][:30]
+                    messages.append(_from_message(msg, mid, names))
                     if b'"calendar"' in meta.lower():
                         calendar_ids.append(num)
                 for num in calendar_ids[:100]:
@@ -191,8 +210,17 @@ def fetch_outlook(cfg):
                         pass
                     rec = {"name": r.Name or "", "email": addr.lower()}
                     (cc if r.Type == 2 else to).append(rec)
+                atts = []
+                try:
+                    for i in range(1, min(it.Attachments.Count, 30) + 1):
+                        fn = it.Attachments.Item(i).FileName or ""
+                        if fn and not INLINE_IMAGE.match(fn):
+                            atts.append(fn[:200])
+                except Exception:
+                    pass
                 messages.append({"id": it.EntryID, "date": str(it.ReceivedTime)[:19], "subject": it.Subject or "",
-                                 "from": {"name": it.SenderName or "", "email": sender}, "to": to, "cc": cc})
+                                 "from": {"name": it.SenderName or "", "email": sender}, "to": to, "cc": cc,
+                                 "attachments": atts})
             except Exception:
                 continue
     # calendar: includes tentative items and invitations not yet answered

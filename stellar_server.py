@@ -39,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, unquote, urlparse
 
 import auth as au
+import automation as ato
 import calendar_feed as cf
 import claude_assist as ca
 import filemap as fm
@@ -55,7 +56,7 @@ WEB_DIR = os.path.join(HERE, "web")
 MAX_BODY = 10 * 1024 * 1024
 APP = {"store": None, "auth": None, "local": False, "cal": {"at": 0, "events": [], "error": None}}
 JOBS_LOCK = threading.Lock()   # one scan / mail fetch at a time
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 # ------------------------------------------------------------------ config
@@ -106,7 +107,57 @@ def state(user=None):
                         "count": len(fmap.get("files", [])), "truncated": fmap.get("truncated", False)},
             "mail": {"fetched_at": mail.get("fetched_at"), "source": mail.get("source"),
                      "count": len(mail.get("messages", []))},
-            "today": dt.date.today().isoformat()}
+            "today": dt.date.today().isoformat(), "auto": auto_summary(s.snapshot(), mail)}
+
+
+def auto_summary(doc, mail):
+    cards = APP["store"].arrivals().get("cards", [])
+    return {"followups": ato.followups(doc, mail), "stalled": ato.stalled(doc),
+            "look": sum(1 for c in cards if c.get("status") == "look")}
+
+
+def run_automation(s, by, old_map=None, new_map=None):
+    """After a scan (or on demand): sort new files, index the custom lists, tag tasks that have no work type yet."""
+    doc = s.snapshot()
+    if new_map is not None:
+        cards = ato.arrivals(old_map, new_map, s.mail(), doc, s.arrivals().get("cards", []))
+        a = ato.settings_of(doc["settings"])["arrivals"]
+        fresh = []
+        if a.get("auto_tasks"):
+            for c in cards:
+                if c["status"] == "look" and not c.get("task_created"):
+                    t = {"title": f"Look at {c['name']}", "column": "later", "priority": "medium",
+                         "notes": f"New in the working folder: {c['path']}" + (f" (saved by {c['saved_by']})" if c.get("saved_by") else "")
+                                  + ". Created by Stellar PM; delete it if not needed.",
+                         "contacts": [c["contact"]] if c.get("contact") else [], "date": dt.date.today().isoformat()}
+                    fresh.append(t)
+                    c["task_created"] = dt.date.today().isoformat()
+        s.save_arrivals({"updated": st.now_iso(), "cards": cards})
+        if fresh:
+            s.bulk("tasks", fresh, by, f"Created {len(fresh)} tasks for new files")
+    root = fm.choose_root(doc["settings"]["workdir"])[0]
+    s.save_lists(ato.index_lists(doc["settings"], root))
+    doc = s.snapshot()
+    auto = ato.settings_of(doc["settings"])
+    untagged = []
+    for t in doc["tasks"]:
+        if t["column"] != "done" and (not t.get("work_type") or not t.get("refs")):
+            text = t["title"] + " " + t.get("notes", "")
+            wt = t.get("work_type") or ato.classify(auto["work_types"], text)
+            rf = t.get("refs") or ato.refs(auto["ref_patterns"], text)
+            if wt != t.get("work_type") or rf != t.get("refs"):
+                untagged.append(dict(t, work_type=wt, refs=rf))
+    if untagged:
+        s.bulk("tasks", untagged, by, f"Tagged {len(untagged)} tasks with work type and references")
+
+
+def automation_view(s):
+    doc, mail = s.snapshot(), s.mail()
+    li = s.lists()
+    return {"arrivals": s.arrivals().get("cards", [])[:300], "followups": ato.followups(doc, mail),
+            "stalled": ato.stalled(doc), "indexed_at": li.get("indexed_at"),
+            "lists": [{"name": l["name"], "path": l["path"], "what": l.get("what", ""), "rows": len(l.get("rows", [])),
+                       "error": l.get("error", "")} for l in li.get("lists", [])]}
 
 
 def events(force=False):
@@ -309,6 +360,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(404, {"error": "That activity no longer exists."})
             if p == "/api/history":
                 return self._json(200, {"history": s.history()})
+            if p == "/api/automation":
+                return self._json(200, automation_view(s))
+            if p == "/api/search":
+                from urllib.parse import parse_qs
+                qs = parse_qs(u.query)
+                q = (qs.get("q") or [""])[0][:200]
+                kinds = [k for k in (qs.get("in") or [""])[0].split(",") if k]
+                return self._json(200, {"results": ato.search(s.snapshot(), s.filemap(), s.mail(), s.lists(),
+                                                              s.arrivals().get("cards", []), q, kinds)})
+            if p.startswith("/api/precedents/"):
+                doc = s.snapshot()
+                t = next((x for x in doc["tasks"] if x["id"] == p.rsplit("/", 1)[1]), None)
+                if not t:
+                    return self._json(404, {"error": "That task no longer exists."})
+                return self._json(200, {"precedents": ato.precedents(doc, t),
+                                        "checklist": ato.checklist(doc["settings"], t.get("work_type"))})
             if p == "/api/export.xlsx":
                 doc = s.snapshot()
                 known = {(c["fields"].get("email") or "").lower() for c in doc["contacts"]}
@@ -402,7 +469,9 @@ class Handler(BaseHTTPRequestHandler):
                                          doc["settings"].get("ignore_dirs"))
                     except FileNotFoundError as ex:
                         return self._json(409, {"error": str(ex)})
+                    old_map = s.filemap()
                     s.save_filemap(result)
+                    run_automation(s, by, old_map, result)
                 finally:
                     JOBS_LOCK.release()
                 return self._json(200, {"ok": True, **state(user)})
@@ -439,6 +508,53 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "desktop": rm.desktop_status(s.dir)})
             if p == "/api/calendar/refresh":
                 return self._json(200, events(force=True))
+            if p == "/api/automation/run":
+                if not JOBS_LOCK.acquire(blocking=False):
+                    return self._json(409, {"error": "A scan or mail fetch is already running."})
+                try:
+                    run_automation(s, by)
+                finally:
+                    JOBS_LOCK.release()
+                return self._json(200, {"ok": True, "automation": automation_view(s), **state(user)})
+            if p == "/api/automation/test":
+                body = self._jbody()
+                try:
+                    import re as _re
+                    _re.compile(str(body.get("pattern") or ""))
+                except _re.error as ex:
+                    return self._json(409, {"error": f"Not a valid pattern ({ex})."})
+                return self._json(200, {"matches": ato.refs([{"label": "test", "pattern": str(body.get("pattern"))}],
+                                                            str(body.get("text") or "")[:5000])})
+            if p in ("/api/arrivals/note", "/api/arrivals/task"):
+                body = self._jbody()
+                data = s.arrivals()
+                card = next((c for c in data.get("cards", []) if c["path"] == body.get("path")), None)
+                if not card:
+                    return self._json(404, {"error": "That file is no longer in the list."})
+                if p == "/api/arrivals/note":
+                    card["note"] = str(body.get("note") or "")[:500]
+                    if card["status"] == "look" and card["note"]:
+                        card["status"] = "reviewed"
+                else:
+                    s.upsert("tasks", {"title": str(body.get("title") or f"Look at {card['name']}")[:300], "column": "later",
+                                       "priority": "medium", "date": dt.date.today().isoformat(),
+                                       "notes": f"File in the working folder: {card['path']}" + (f" ({card['note']})" if card.get("note") else ""),
+                                       "contacts": [card["contact"]] if card.get("contact") else []}, by)
+                    card["task_created"] = dt.date.today().isoformat()
+                    if card["status"] == "look":
+                        card["status"] = "reviewed"
+                s.save_arrivals(data)
+                return self._json(200, {"ok": True, "automation": automation_view(s), **state(user)})
+            if p == "/api/claude/prep":
+                prompt = ato.prep_prompt(s.snapshot())
+                if not prompt:
+                    return self._json(409, {"error": "There are no cards in Tomorrow."})
+                if not self._jbody().get("ask"):
+                    return self._json(200, {"prompt": prompt})
+                try:
+                    return self._json(200, {"prompt": prompt, "answer": ca.ask(prompt)})
+                except ValueError as ex:
+                    return self._json(409, {"error": str(ex)})
             if p == "/api/contacts/import-csv":
                 text = self._body().decode("utf-8-sig", "replace")
                 rows = contacts_from_csv(text, s.doc["settings"]["contact_fields"])

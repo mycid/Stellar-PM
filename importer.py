@@ -13,7 +13,10 @@ matched by name/title, so importing the same file twice changes nothing:
                   "milestone": "Inception report", "contacts": ["Ana Silva"], "topics": ["Planning"],
                   "keywords": ["survey", "questionnaire"], "depends_on": ["Ethics approval"]}],
   "tasks":      [{"title": "Send survey draft", "column": "today", "priority": "high"}],
-  "reminders":  [{"title": "Timesheet", "time": "16:30", "repeat": "weekly", "days": [4]}]
+  "reminders":  [{"title": "Timesheet", "time": "16:30", "repeat": "weekly", "days": [4]}],
+  "work_types": [{"name": "Shipments", "keywords": ["courier", "customs"], "checklist": "Permits first\nTracking number saved"}],
+  "ref_patterns": [{"label": "Contract", "pattern": "\\bC-\\d{4}\\b"}],
+  "lists":      [{"name": "Purchase orders", "path": "Finance/orders.xlsx", "what": "PO number, supplier, amount"}]
 }
 People, milestones and dependencies are referred to by name; unknown names are
 reported back rather than guessed.
@@ -64,6 +67,23 @@ def merge(doc, data):
                 fields.append(f)
                 bump("added", "contact_fields")
         new_settings["contact_fields"] = fields
+    # automation: types of work, reference patterns and lists are matched by name; nothing is removed
+    auto = dict(s.get("automation") or {})
+    changed = False
+    for key, name_key in (("work_types", "name"), ("ref_patterns", "label"), ("lists", "name")):
+        if isinstance(data.get(key), list):
+            cur = list(auto.get(key) or [])
+            have = {str(x.get(name_key, "")).lower() for x in cur}
+            for x in data[key]:
+                n = str((x or {}).get(name_key) or "").strip()
+                if n and n.lower() not in have:
+                    cur.append(x)
+                    have.add(n.lower())
+                    bump("added", key)
+                    changed = True
+            auto[key] = cur
+    if changed:
+        new_settings["automation"] = auto
     if new_settings:
         doc["settings"] = st.clean_settings(new_settings, s)
         s = doc["settings"]
